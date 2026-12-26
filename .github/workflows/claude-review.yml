@@ -236,7 +236,7 @@ jobs:
           # job end and hides a failed post from the reviewer. Off, so the
           # reviewer sees a post fail (wrong line, not in diff) while it can
           # still act on it.
-          classify_inline_comments: "false"
+          classify_inline_comments: 'false'
 
       - name: Look for a verdict from the first pass
         id: first
@@ -382,7 +382,7 @@ jobs:
             the earlier run are already on the PR, do not repeat them.
             ${{ env.REVIEW_PROMPT }}
           claude_args: ${{ env.CLAUDE_ARGS }}
-          classify_inline_comments: "false"
+          classify_inline_comments: 'false'
 
       - name: Upload reviewer transcript
         # DIAGNOSTIC, and the reason this file became managed. Observed
