@@ -1,5 +1,8 @@
 {
   "enabledPlugins": {
     "sweap@sweap": true
+  },
+  "env": {
+    "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP": "1"
   }
 }
