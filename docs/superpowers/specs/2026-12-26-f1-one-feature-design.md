@@ -1,0 +1,77 @@
+# F1 — one feature, start to finish (design)
+
+Decided with Henrique on 2026-12-26. Items in `roadmap/F1.*.md` build this; when
+an item and this note disagree, the item wins and the note gets corrected.
+
+## What F1 is
+
+Dawnshift is sweap reimagined: it runs the loop itself. At the end of F1 you open
+it on your phone, pick a feature that is already written up in Caduceus, and
+start it. It builds, reviews, asks you when it needs a decision, carries on when
+you tap an answer, and merges when the checks pass.
+
+**It worked if** one real Caduceus feature went from Start to merged with a phone
+as the only thing the owner touched.
+
+## Decisions
+
+| Decision | Choice |
+|---|---|
+| Users | One owner. No sign-up, no roles. |
+| First project | Caduceus (public repo, Go). |
+| Engine | Dawnshift's own loop; sweap's tested parts are copied in (MIT, same owner). |
+| Interruptions | A product question, a stuck run, and one alert when it finishes. Nothing else. |
+| Merging | Automatic, after an independent review and every check. |
+| Stop after a pull request exists | Close it with a short note and keep its branch on GitHub. A new Start begins fresh. |
+| A check fails and the fixer finds nothing wrong | Dawnshift reruns it once by itself. A second failure is `stuck`. |
+| Claude plan | No limit in F1. A run waits for the reset and carries on. |
+| Screens | Waiting, Run, Project, Pair. The look is the "Factory" page of the owner's canvas (claude.ai/artifact/AU6jsg7HEhu8NRxkkSzsaE). |
+| Host | The Mac mini, reached through `tailscale serve`. |
+
+**Not in F1:** several projects or the Floor (F2); planning or writing features
+from the phone (F3); audits, product checks and reports (F4); more than one run
+at a time; a separate `ui` review for features tagged `ui`; holding back part of
+the Claude plan for the owner; a native app; dark mode; anyone but the owner.
+
+## Stack
+
+TypeScript on Node 24, one package: `src/shared` (zod contract), `src/server`
+(Hono, better-sqlite3, `@anthropic-ai/claude-agent-sdk`), `src/web` (React, Vite,
+Tailwind v4). Biome, Vitest, Playwright with axe. pnpm and `just`.
+
+## Vocabulary shared by the items
+
+A **run** takes one feature through the loop. It has a `stage` and a `status`:
+
+- `stage`: `build` · `review` · `fix` · `publish` · `checks` · `merge`
+- `status`: `running` · `waiting_answer` · `waiting_usage` · `stuck` · `stopped` · `merged`
+
+`stopped` and `merged` are final. A run in any other status is *open*, and at
+most one run is open at a time.
+
+Path: build → review → (fix → review)* → publish → checks → (fix → review →
+publish → checks)* → merge → merged. One call to the copied merge driver both
+waits and merges, so `merged` may also follow `checks` directly. Five `fix` stages,
+then `stuck`; Retry allows five more.
+
+## Principles, and where they come from
+
+- The saved row is the truth; a process is disposable. Work starts at once, and
+  any restart carries on from the row (Rakazo's run dispatch).
+- Signals carry no content. The server says "run 3 changed" and the page reads it
+  again (Rakazo).
+- One isolated folder per feature, and paths are checked before an agent starts
+  (Symphony, spec section 9.5). It is a separate clone, not a worktree: a worktree
+  shares git's own folder, and a file planted there could run with the owner's
+  login the next time Dawnshift uses git.
+- Agents never hold a credential that can push or merge. Dawnshift does both.
+- A question never holds a process open: the session is saved, the process
+  exits, and the answer resumes it (Claude Agent SDK, `defer`).
+
+## Assumptions to check while building
+
+- The Mac mini's Claude login (Max plan) works for Agent SDK runs. The SDK
+  quickstart documents API keys; `claude setup-token` documents a subscription
+  token for scripts. F1.17's readiness check reports which one is in use.
+- `defer` needs `@anthropic-ai/claude-agent-sdk` 0.3.339 or newer. Read the current SDK
+  docs before F1.7, F1.8 and F1.9; do not build them from memory.
