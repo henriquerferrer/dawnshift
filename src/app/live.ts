@@ -1,4 +1,4 @@
-import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
 import type { Topic } from "../core/contract.ts";
 
 /** The first part of a query's key: the screen, or the part of one, that shows the data. */
@@ -29,8 +29,9 @@ export function followChanges(client: QueryClient): () => void {
 
   const open = () => {
     source = new EventSource("/api/events");
-    // Whatever changed before the stream opened was signalled to nobody here.
-    source.onopen = () => refresh(client);
+    // Whatever changed before the stream opened was signalled to nobody here. A read from before a
+    // lost connection may never end, so this starts it over.
+    source.onopen = () => refresh(client, {}, { cancelRefetch: true });
     source.onmessage = ({ data }) => {
       const { topic } = JSON.parse(data) as { topic: Topic };
       // An app that was updated while this page stayed open may know topics this page does not.
@@ -50,15 +51,25 @@ export function followChanges(client: QueryClient): () => void {
   };
 }
 
-function refresh(client: QueryClient, filters: QueryFilters = {}): void {
-  // Query does not start a first read over, and one that is under way may have missed the change.
-  const underWay = client
-    .getQueryCache()
-    .findAll({ ...filters, fetchStatus: "fetching" })
-    .filter(({ state }) => state.data === undefined);
-  void client.invalidateQueries(filters);
+/** Reads that were under way when a signal came, and are done once more when they end. */
+const repeating = new WeakSet<Query>();
+
+function refresh(
+  client: QueryClient,
+  filters: QueryFilters = {},
+  { cancelRefetch } = { cancelRefetch: false },
+): void {
+  const underWay = client.getQueryCache().findAll({ ...filters, fetchStatus: "fetching" });
+  // A read that is under way may have missed the change. Starting it over at each signal would show
+  // nothing new for as long as signals come faster than it takes, so it ends first.
+  void client.invalidateQueries(filters, { cancelRefetch });
   for (const query of underWay) {
-    const again = () => client.invalidateQueries({ predicate: (other) => other === query });
-    void query.fetch().then(again, () => {});
+    if (repeating.has(query)) continue;
+    repeating.add(query);
+    const again = () => {
+      repeating.delete(query);
+      return client.invalidateQueries({ predicate: (other) => other === query });
+    };
+    void query.fetch().then(again, again);
   }
 }

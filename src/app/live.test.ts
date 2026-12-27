@@ -132,3 +132,76 @@ test("a first read under way when the signal comes is done again", async () => {
   await vi.advanceTimersByTimeAsync(300);
   expect(observer.getCurrentResult().data).toBe("new");
 });
+
+test("signals that come faster than a read takes do not hold the page back", async () => {
+  let row = 0;
+  let started = 0;
+  const observer = new QueryObserver(client, {
+    queryKey: ["run", 3],
+    queryFn: async () => {
+      started++;
+      const read = row;
+      await new Promise((done) => setTimeout(done, 700));
+      return read;
+    },
+  });
+  unsubscribe.push(observer.subscribe(() => {}));
+  await vi.advanceTimersByTimeAsync(1000);
+  const shown = () => observer.getCurrentResult().data ?? -1;
+  for (let change = 1; change <= 40; change++) {
+    row = change;
+    source().signal("run");
+    await vi.advanceTimersByTimeAsync(500);
+    // A read that was under way when the change came, and the one after it.
+    expect(shown()).toBeGreaterThanOrEqual(change - 3);
+  }
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(shown()).toBe(40);
+  const reads = started;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(started).toBe(reads);
+});
+
+test("a change that comes while a read fails is read after it", async () => {
+  let fail = false;
+  let row = "old";
+  const observer = new QueryObserver(client, {
+    queryKey: ["run", 4],
+    retry: false,
+    queryFn: async () => {
+      const [read, failing] = [row, fail];
+      await new Promise((done) => setTimeout(done, 100));
+      if (failing) throw new Error("no answer");
+      return read;
+    },
+  });
+  unsubscribe.push(observer.subscribe(() => {}));
+  await vi.advanceTimersByTimeAsync(200);
+  fail = true;
+  source().signal("run");
+  await vi.advanceTimersByTimeAsync(50);
+  fail = false;
+  row = "new";
+  source().signal("run");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(observer.getCurrentResult().data).toBe("new");
+});
+
+test("a read that a lost connection left hanging is started over when the stream opens", async () => {
+  let connected = true;
+  const observer = new QueryObserver(client, {
+    queryKey: ["run", 5],
+    queryFn: () => (connected ? Date.now() : new Promise<number>(() => {})),
+  });
+  unsubscribe.push(observer.subscribe(() => {}));
+  await vi.advanceTimersByTimeAsync(0);
+  connected = false;
+  source().signal("run");
+  source().fail(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  connected = true;
+  const now = Date.now();
+  source().open();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observer.getCurrentResult().data).toBe(now);
+});
