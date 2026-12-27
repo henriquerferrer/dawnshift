@@ -1,5 +1,6 @@
 import type { Migration } from "../open.ts";
 import { meta } from "./0001-meta.ts";
+import { appAndRunner } from "./0002-app-and-runner.ts";
 
 /** In order: a database whose schema number is n has had the first n. */
-export const MIGRATIONS: readonly Migration[] = [meta];
+export const MIGRATIONS: readonly Migration[] = [meta, appAndRunner];

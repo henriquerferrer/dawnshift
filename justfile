@@ -26,9 +26,15 @@ test *args:
 e2e *args: build
     pnpm exec playwright test {{ args }}
 
-# The app with live reload, on the data folder and port of the settings.
+# The app with live reload and the runner, on the data folder and port of the settings.
 dev:
-    pnpm exec vite dev
+    #!/usr/bin/env bash
+    # Vite runs in the background too, so that a SIGTERM to just ends it as well as the runner.
+    trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
+    node src/runner/main.ts &
+    # Vite stops when its input ends, and a background job gets an empty one unless told otherwise.
+    pnpm exec vite dev <&0 &
+    wait $!
 
 # Each shared control in each of its states, for development. Not part of the app.
 gallery:
@@ -41,6 +47,10 @@ build:
 # Runs the built app.
 start:
     node scripts/start-app.ts
+
+# Runs the runner.
+start-runner:
+    node src/runner/main.ts
 
 # Meta recipes for agent ergonomics — keep these names; CI and the playbook
 # depend on them. `ci-local` is the full gate: CLAUDE.md's sweap config sets

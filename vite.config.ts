@@ -1,22 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 import { createDataDir, readSettings } from "./src/core/settings.ts";
-
-const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-const commit = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], {
-  encoding: "utf8",
-}).trim();
+import { version } from "./src/runner/version.ts";
 
 export default defineConfig(({ command }) => {
   // Nitro's plugin prefers an inherited PORT over the port from the settings below.
   if (command === "serve") delete process.env.PORT;
   return {
-    define: { __APP_VERSION__: JSON.stringify(`${version}+${commit}`) },
+    define: { __APP_VERSION__: JSON.stringify(version()) },
     ...(command === "serve" && {
       server: { host: "127.0.0.1", port: readSettings(createDataDir()).port, strictPort: true },
     }),
