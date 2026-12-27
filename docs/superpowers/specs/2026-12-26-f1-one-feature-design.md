@@ -27,6 +27,7 @@ as the only thing the owner touched.
 | Claude plan | No limit in F1. A run waits for the reset and carries on. |
 | Screens | Waiting, Run, Project, Pair. The look is the "Factory" page of the owner's canvas (claude.ai/artifact/AU6jsg7HEhu8NRxkkSzsaE). |
 | Host | The Mac mini, reached through `tailscale serve`. |
+| Agents | Each stage runs in its own Docker container. |
 
 **Not in F1:** several projects or the Floor (F2); planning or writing features
 from the phone (F3); audits, product checks and reports (F4); more than one run
@@ -97,23 +98,28 @@ and allows five more. Stop works in every open status.
 - Signals carry no content. The app says "run 3 changed" and the page reads it
   again (Rakazo).
 - Only the runner changes a run. The app asks, by saving a command.
-- On the Mac mini the app listens on a Unix socket in the data folder, not on a
-  port. Agents may use local ports, so one could take the app's port while it
-  restarts and collect the owner's cookie; they cannot reach the data folder.
 - One isolated folder per feature, and paths are checked before an agent starts
-  (Symphony, spec section 9.5). It is a separate clone, not a worktree: a worktree
-  shares git's own folder, and a file planted there could run with the owner's
-  login the next time Dawnshift uses git.
+  (Symphony, spec section 9.5). It is a separate clone, not a worktree, and only
+  plain commits come back out of it.
+- Agents run in a container, with the whole Claude Code process inside. Claude's
+  docs say the built-in shell sandbox "isn't a security boundary" and is not enough
+  for unattended runs. What an agent must not reach is not there: the owner's home,
+  the keychain, other projects, the Mac's ports, and every address not allowed.
 - Agents never hold a credential that can push or merge. Dawnshift does both.
 - A question never holds a process open: the session is saved, the process
   exits, and the answer resumes it (Claude Agent SDK, `defer`).
 
 ## Assumptions to check while building
 
-- Tailscale on the Mac mini can serve a Unix socket in the owner's data folder.
-  Check this first in F1.17. If it cannot, stop and ask: do not fall back to a port.
-- The Mac mini's Claude login (Max plan) works for Agent SDK runs. The SDK
-  quickstart documents API keys; `claude setup-token` documents a subscription
-  token for scripts. F1.17's readiness check reports which one is in use.
+- The owner's Claude plan (Max) works for Agent SDK runs with a token from
+  `claude setup-token`, which the docs describe for scripts. F1.8 tries it first,
+  with the token from F1.26.
+- Accepted risk: that token is in the agent's container, because Claude Code needs
+  it. It can only ask Claude questions, not push or merge; the network rules and
+  the search before every push (F1.13) keep it from getting out; and the owner can
+  revoke it.
+- Docker runs on the Mac mini. Tried on 2026-12-27 with Docker Desktop 29.1.2 on a
+  Mac: a container on an internal network, read-only, without capabilities, could not
+  see `/Users`, a port on the Mac, or the internet; an ordinary one reached the port.
 - `defer` needs `@anthropic-ai/claude-agent-sdk` 0.3.339 or newer. Read the current SDK
-  docs before F1.7, F1.8 and F1.9; do not build them from memory.
+  docs before F1.8, F1.9 and F1.25; do not build them from memory.
