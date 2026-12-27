@@ -63,38 +63,45 @@ function running(pid: number): boolean {
   }
 }
 
-test("just dev starts the app and the runner, and Ctrl-C ends both", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "dawnshift-just-dev-"));
-  const port = await freePort();
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ port }));
-  const db = openDb(databasePath(dir), "normal");
-  // A process group of its own, which is what a terminal sends Ctrl-C to.
-  const dev = spawn("just", ["dev"], {
-    env: { ...process.env, NODE_ENV: "development", DAWNSHIFT_DATA_DIR: dir },
-    // Vite stops when its input ends, so the input stays open.
-    stdio: ["pipe", "ignore", "ignore"],
-    detached: true,
-  });
-  const exited = once(dev, "exit");
-  const pid = dev.pid as number;
-  let started: number[] = [];
-  try {
-    const health = () =>
-      fetch(`http://127.0.0.1:${port}/api/health`).then(
-        ({ status }) => status,
-        () => 0,
-      );
-    await expect.poll(health, { timeout: 30_000, interval: 200 }).toBe(200);
-    await expect.poll(() => runnerAlive(db), { timeout: 10_000 }).toBe(true);
-    started = family(pid);
-    process.kill(-pid, "SIGINT");
-    await exited;
-    await expect.poll(() => started.filter(running), { timeout: 10_000 }).toEqual([]);
-    expect(await health()).toBe(0);
-  } finally {
-    if (running(pid)) started = family(pid);
-    for (const left of started.filter(running)) process.kill(left, "SIGKILL");
-    db.close();
-    rmSync(dir, { recursive: true });
-  }
-}, 60_000);
+test.each([
+  { how: "Ctrl-C", signal: "SIGINT", toGroup: true },
+  { how: "a SIGTERM to just alone", signal: "SIGTERM", toGroup: false },
+] as const)(
+  "just dev starts the app and the runner, and $how ends both",
+  async (end) => {
+    const dir = mkdtempSync(join(tmpdir(), "dawnshift-just-dev-"));
+    const port = await freePort();
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ port }));
+    const db = openDb(databasePath(dir), "normal");
+    // A process group of its own, which is what a terminal sends Ctrl-C to.
+    const dev = spawn("just", ["dev"], {
+      env: { ...process.env, NODE_ENV: "development", DAWNSHIFT_DATA_DIR: dir },
+      // Vite stops when its input ends, so the input stays open.
+      stdio: ["pipe", "ignore", "ignore"],
+      detached: true,
+    });
+    const exited = once(dev, "exit");
+    const pid = dev.pid as number;
+    let started: number[] = [];
+    try {
+      const health = () =>
+        fetch(`http://127.0.0.1:${port}/api/health`).then(
+          ({ status }) => status,
+          () => 0,
+        );
+      await expect.poll(health, { timeout: 30_000, interval: 200 }).toBe(200);
+      await expect.poll(() => runnerAlive(db), { timeout: 10_000 }).toBe(true);
+      started = family(pid);
+      process.kill(end.toGroup ? -pid : pid, end.signal);
+      await exited;
+      await expect.poll(() => started.filter(running), { timeout: 10_000 }).toEqual([]);
+      expect(await health()).toBe(0);
+    } finally {
+      if (running(pid)) started = family(pid);
+      for (const left of started.filter(running)) process.kill(left, "SIGKILL");
+      db.close();
+      rmSync(dir, { recursive: true });
+    }
+  },
+  60_000,
+);

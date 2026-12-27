@@ -28,9 +28,12 @@ e2e *args: build
 # The app with live reload and the runner, on the data folder and port of the settings.
 dev:
     #!/usr/bin/env bash
+    # Vite runs in the background too, so that a SIGTERM to just ends it as well as the runner.
+    trap 'kill $(jobs -p) 2>/dev/null; wait' EXIT
     node src/runner/main.ts &
-    trap 'kill $! 2>/dev/null' EXIT
-    pnpm exec vite dev
+    # Vite stops when its input ends, and a background job gets an empty one unless told otherwise.
+    pnpm exec vite dev <&0 &
+    wait $!
 
 # Builds the app into .output/, with the package version and commit it reports.
 build:
