@@ -82,7 +82,7 @@ in it throws:
 | `publish` | `findings` (the base branch conflicts) | `fix` |
 | `checks`, `merge` | `findings` (a check failed because of the code) | `fix` |
 | `checks`, `merge` | `behind` | `publish`, which merges the base branch in first |
-| `checks` | `merging` | `merge` |
+| `checks`, `merge` | `merging` | `merge` |
 | `checks`, `merge` | `merged` | status `merged` |
 | `build`, `review`, `fix` | `usage_limit` | same stage, `waiting_usage` |
 | any | `failed` (worth trying again) | same stage after 1 and 5 minutes, then `stuck` |
@@ -100,7 +100,7 @@ and allows five more. Stop works in every open status.
 - Only the runner changes a run. The app asks, by saving a command.
 - One isolated folder per feature, and paths are checked before an agent starts
   (Symphony, spec section 9.5). It is a separate clone, not a worktree, and only
-  plain commits come back out of it.
+  plain commits come back out of it. A reviewer gets a new clone of its own.
 - Agents run in a container, with the whole Claude Code process inside. Claude's
   docs say the built-in shell sandbox "isn't a security boundary" and is not enough
   for unattended runs. What an agent must not reach is not there: the owner's home,
