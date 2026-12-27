@@ -21,8 +21,21 @@ fmt:
 test *args:
     pnpm exec vitest run {{ args }}
 
-e2e *args:
-    pnpm exec playwright test --pass-with-no-tests {{ args }}
+# Browser tests, against the app as it is built and started for real.
+e2e *args: build
+    pnpm exec playwright test {{ args }}
+
+# The app with live reload, on the data folder and port of the settings.
+dev:
+    pnpm exec vite dev
+
+# Builds the app into .output/, with the package version and commit it reports.
+build:
+    pnpm exec vite build
+
+# Runs the built app.
+start:
+    node scripts/start-app.ts
 
 # Meta recipes for agent ergonomics — keep these names; CI and the playbook
 # depend on them. `ci-local` is the full gate: CLAUDE.md's sweap config sets

@@ -1,0 +1,48 @@
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { createDataDir, dataDir, readSettings } from "./settings.ts";
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "dawnshift-settings-"));
+});
+
+afterEach(() => rmSync(dir, { recursive: true }));
+
+test("the data folder is ~/.dawnshift unless DAWNSHIFT_DATA_DIR names another", () => {
+  expect(dataDir({})).toBe(join(homedir(), ".dawnshift"));
+  expect(dataDir({ DAWNSHIFT_DATA_DIR: "" })).toBe(join(homedir(), ".dawnshift"));
+  expect(dataDir({ DAWNSHIFT_DATA_DIR: dir })).toBe(dir);
+});
+
+test("a new data folder is for its owner only", () => {
+  const folder = join(dir, "data");
+  expect(createDataDir({ DAWNSHIFT_DATA_DIR: folder })).toBe(folder);
+  expect(statSync(folder).mode & 0o777).toBe(0o700);
+  expect(createDataDir({ DAWNSHIFT_DATA_DIR: folder })).toBe(folder);
+});
+
+test("the port is 7788 when there is no settings file, and none is written", () => {
+  expect(readSettings(dir)).toEqual({ port: 7788 });
+  expect(existsSync(join(dir, "settings.json"))).toBe(false);
+});
+
+test("reads the port and the origin", () => {
+  const settings = { port: 9000, origin: "https://mini.example.ts.net" };
+  writeFileSync(join(dir, "settings.json"), JSON.stringify(settings));
+  expect(readSettings(dir)).toEqual(settings);
+});
+
+test.each([
+  ["not JSON", "{"],
+  ["a port out of range", '{"port": 70000}'],
+  ["a port in quotes", '{"port": "9000"}'],
+  ["an origin with a path", '{"origin": "https://mini.example/app"}'],
+  ["an origin that is not a web address", '{"origin": "mini"}'],
+])("refuses %s and names the file", (_, text) => {
+  writeFileSync(join(dir, "settings.json"), text);
+  expect(() => readSettings(dir)).toThrow(join(dir, "settings.json"));
+});
