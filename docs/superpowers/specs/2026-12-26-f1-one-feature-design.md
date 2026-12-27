@@ -43,6 +43,9 @@ TypeScript on Node 24, one package, two programs that share one SQLite file:
 | **App** | TanStack Start (React, Vite, Nitro for Node), TanStack Query, Tailwind v4 | Screens, pairing, taking answers | devices, pairing codes and wrong tries, commands, answers, push subscriptions, and the `changes` rows for these |
 | **Runner** | Plain Node, `@anthropic-ai/claude-agent-sdk` | Agents, git, GitHub, merging, alerts | everything else, with its `changes` rows; it also removes push subscriptions that no longer work |
 
+The `dawnshift` command writes only what the app may write: pairing codes,
+removed devices with their alert subscriptions, and commands.
+
 - `src/core/`: what both use (the zod contract, the database, the clock).
 - `src/routes/`, `src/app/`, `src/start.ts`: the app. It never imports `src/runner/`, and never runs git or `gh`.
 - `src/runner/`: the runner. `src/cli/`: the `dawnshift` command.
