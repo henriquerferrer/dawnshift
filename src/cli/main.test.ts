@@ -74,7 +74,8 @@ test("devices lists the paired devices, and remove revokes one", () => {
   });
   expect(listDevices(db)).toEqual([laptop]);
   db.close();
-});
+  // Five processes, one after another.
+}, 60_000);
 
 test.each([
   ["a device that is not there", ["devices", "remove", "12"], "no device 12"],

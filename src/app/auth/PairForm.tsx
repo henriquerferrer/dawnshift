@@ -31,7 +31,11 @@ export function PairForm({ to }: { to: string | undefined }) {
       if (!found.other && field instanceof HTMLElement) field.focus();
     };
     const typed = new FormData(form);
-    const [code, name] = [String(typed.get("code")).trim(), String(typed.get("name")).trim()];
+    const code = String(typed.get("code")).trim();
+    // The server refuses control characters, and the field keeps a tab that was pasted into it.
+    const name = String(typed.get("name"))
+      .replace(/\p{Cc}+/gu, " ")
+      .trim();
     if (!code) return refuse({ code: "Enter the code that dawnshift pair printed." });
     if (!name) return refuse({ name: "Enter a name for this device." });
     setBusy(true);

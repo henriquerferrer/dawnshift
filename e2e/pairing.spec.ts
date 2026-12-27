@@ -339,6 +339,16 @@ test("the form says what is missing, waits after too many tries, and says when i
   expect(listDevices(db)).toEqual([]);
 });
 
+test("a tab in a pasted name becomes a space", async ({ app, db, page }) => {
+  await app.start();
+  await page.goto(`${app.url}/pair`);
+  await code(page).fill(createPairingCode(db));
+  await deviceName(page).fill("Work\tlaptop");
+  await submit(page).click();
+  await expect(page).toHaveURL(`${app.url}/waiting`);
+  expect(listDevices(db).map(({ name }) => name)).toEqual(["Work laptop"]);
+});
+
 test("a device that is paired already sees no failure on /pair", async ({ app, context, page }) => {
   await context.addCookies([deviceCookie(pairedDevice(app.dataDir))]);
   await app.start();

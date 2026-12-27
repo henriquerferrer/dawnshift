@@ -79,13 +79,27 @@ const body = (fields: Record<string, string>) => {
   return JSON.stringify({ t: object(0, { data: object(1, data) }), f: 63, m: [] });
 };
 
+const pair = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+  call("pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: body(fields),
+  });
+
+test("wrong tries are counted for the address in X-Forwarded-For", async () => {
+  const code = createPairingCode(db);
+  const from = async (address: string, typed: string) =>
+    (await pair({ code: typed, name: "iPad" }, { "X-Forwarded-For": address })).text();
+  for (let tries = 0; tries < 5; tries++) {
+    expect(await from("100.64.0.9", "WRONGWRN")).toContain("wrong_code");
+  }
+  expect(await from("100.64.0.9", code)).toContain("too_many_tries");
+  const owner = await from("100.64.0.1", code);
+  expect(owner).not.toMatch(/too_many_tries|wrong_code|"k":\["error"/);
+  expect(owner).toContain('"ok"');
+});
+
 test("neither the code nor the token is in the log or in the database", async () => {
-  const pair = (fields: Record<string, string>) =>
-    call("pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: body(fields),
-    });
   const code = createPairingCode(db);
   const unused = createPairingCode(db);
   // Refused for its name, and then for its code: a complaint could name what was sent.
