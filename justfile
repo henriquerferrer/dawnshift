@@ -25,8 +25,11 @@ test *args:
 e2e *args: build
     pnpm exec playwright test {{ args }}
 
-# The app with live reload, on the data folder and port of the settings.
+# The app with live reload and the runner, on the data folder and port of the settings.
 dev:
+    #!/usr/bin/env bash
+    node src/runner/main.ts &
+    trap 'kill $! 2>/dev/null' EXIT
     pnpm exec vite dev
 
 # Builds the app into .output/, with the package version and commit it reports.
@@ -36,6 +39,10 @@ build:
 # Runs the built app.
 start:
     node scripts/start-app.ts
+
+# Runs the runner.
+start-runner:
+    node src/runner/main.ts
 
 # Meta recipes for agent ergonomics — keep these names; CI and the playbook
 # depend on them. `ci-local` is the full gate: CLAUDE.md's sweap config sets
