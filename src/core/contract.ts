@@ -37,3 +37,19 @@ export const CommandAnswer = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), reason: z.string() }),
 ]);
 export type CommandAnswer = z.infer<typeof CommandAnswer>;
+
+/** What a device sends to be paired. */
+export const PairRequest = z.object({
+  code: z.string().max(100),
+  /** Shown in a terminal by `dawnshift devices`, where a control character could do harm. */
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^\P{Cc}*$/u),
+});
+export type PairRequest = z.infer<typeof PairRequest>;
+
+/** Why a code did not pair a device. A used, a wrong and an old code are all `wrong_code`. */
+export type PairRefusal = "wrong_code" | "too_many_tries";

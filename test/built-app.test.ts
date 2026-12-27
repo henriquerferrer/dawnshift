@@ -1,0 +1,116 @@
+// What only shows when the built app runs. The build is the test's own, so no other needs to be there.
+import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { App, freePort } from "../e2e/app.ts";
+import { pairedDevice } from "../e2e/seed.ts";
+import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
+import { type Db, openDb } from "../src/core/db/open.ts";
+import { createPairingCode } from "../src/core/devices.ts";
+import { databasePath } from "../src/core/settings.ts";
+import { build, copyProject } from "./build.ts";
+
+let copy: string;
+let app: App;
+let db: Db;
+let functions: { id: string; name: string }[];
+
+beforeAll(async () => {
+  copy = copyProject();
+  const { status, output } = build(copy);
+  if (status !== 0) throw new Error(output);
+  functions = JSON.parse(readFileSync(join(copy, ".output/server-functions.json"), "utf8"));
+  app = new App(await freePort(), copy);
+  db = openDb(databasePath(app.dataDir), "normal");
+  // It logs less when it finds itself in a test.
+  await app.start({ NODE_ENV: "production", TEST: "" });
+}, 120_000);
+
+afterAll(async () => {
+  await app?.kill();
+  db?.close();
+  if (app) rmSync(app.dataDir, { recursive: true });
+  if (copy) rmSync(copy, { recursive: true });
+});
+
+/** Calls a server function as a page of the app does. */
+function call(name: string, init: RequestInit & { headers?: Record<string, string> } = {}) {
+  const id = functions.find((fn) => fn.name === name)?.id;
+  return fetch(`${app.url}/_serverFn/${id}`, {
+    ...init,
+    headers: { Origin: app.url, "x-tsr-serverFn": "true", ...init.headers },
+  });
+}
+
+/** Start answers 200 for a function that threw too, or whose data was refused. */
+async function outcome(answer: Response) {
+  const text = await answer.text();
+  if (answer.status === 405) return { how: "wants a POST", text };
+  return { how: answer.ok && !text.includes('"k":["error"') ? "ran" : "failed", text };
+}
+
+/** Tells whether another program than this one has written anything since. */
+const dataVersion = () => db.pragma("data_version", { simple: true });
+
+test("no server function that answers a GET writes", async () => {
+  const cookie = { Cookie: `${DEVICE_COOKIE}=${pairedDevice(app.dataDir)}` };
+  const answers = new Map<string, string>();
+  for (const { name } of functions) {
+    const before = dataVersion();
+    answers.set(name, (await outcome(await call(name, { headers: cookie }))).how);
+    expect(dataVersion(), `${name} wrote something`).toBe(before);
+  }
+  // One that failed may write when it works: a GET function that needs data has to be given some here.
+  expect([...answers].filter(([, how]) => how === "failed")).toEqual([]);
+  expect(answers.get("pair")).toBe("wants a POST");
+  expect(answers.get("getRunner")).toBe("ran");
+});
+
+/** The data of a call, the way Start's client sends it. */
+const body = (fields: Record<string, string>) => {
+  const text = (value: string) => ({ t: 1, s: value });
+  const object = (id: number, entries: Record<string, unknown>) => ({
+    t: 10,
+    i: id,
+    p: { k: Object.keys(entries), v: Object.values(entries) },
+    o: 0,
+  });
+  const data = Object.fromEntries(Object.entries(fields).map(([key, at]) => [key, text(at)]));
+  return JSON.stringify({ t: object(0, { data: object(1, data) }), f: 63, m: [] });
+};
+
+test("neither the code nor the token is in the log or in the database", async () => {
+  const pair = (fields: Record<string, string>) =>
+    call("pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body(fields),
+    });
+  const code = createPairingCode(db);
+  const unused = createPairingCode(db);
+  // Refused for its name, and then for its code: a complaint could name what was sent.
+  const refused = await outcome(await pair({ code, name: "" }));
+  expect(refused).toMatchObject({ how: "failed", text: expect.stringContaining("too_small") });
+  expect(await (await pair({ code: `${code}X`, name: "iPhone" })).text()).toContain("wrong_code");
+
+  const before = dataVersion();
+  const answer = await pair({ code, name: "iPhone" });
+  const token = /^dawnshift_device=([\w-]{43});/.exec(answer.headers.get("Set-Cookie") ?? "")?.[1];
+  if (!token) throw new Error(`no token: ${answer.status} ${await answer.text()}`);
+  expect(await answer.text()).not.toContain(token);
+  expect(dataVersion()).not.toBe(before);
+  // The token is the right one, so what is looked for below is what must not be there.
+  const headers = { Cookie: `${DEVICE_COOKIE}=${token}` };
+  expect((await outcome(await call("getRunner", { headers }))).how).toBe("ran");
+
+  expect(app.output).toContain("Listening");
+  const files = readdirSync(app.dataDir).map((name) => join(app.dataDir, name));
+  // SQLite keeps the latest changes in a second file.
+  expect(files.length).toBeGreaterThan(2);
+  const saved = files.map((file) => readFileSync(file, "latin1")).join("");
+  expect(saved).toContain("iPhone");
+  for (const secret of [code, unused, token]) {
+    expect(app.output).not.toContain(secret);
+    expect(saved).not.toContain(secret);
+  }
+});

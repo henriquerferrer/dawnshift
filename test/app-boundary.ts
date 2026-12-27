@@ -26,9 +26,13 @@ function importsOf(file: string): string[] {
 
 /** Each forbidden import that the app reaches, as the chain of files that leads to it. */
 export function forbiddenImports(root: string): string[] {
-  const start = globSync(["src/app/**/*.{ts,tsx}", "src/routes/**/*.{ts,tsx}", "src/start.ts"], {
-    cwd: root,
-  }).filter((file) => !/\.test\.tsx?$/.test(file));
+  const own = [
+    "src/app/**/*.{ts,tsx}",
+    "src/routes/**/*.{ts,tsx}",
+    "src/start.ts",
+    "src/server.ts",
+  ];
+  const start = globSync(own, { cwd: root }).filter((file) => !/\.test\.tsx?$/.test(file));
   const found: string[] = [];
   const seen = new Set<string>();
   const visit = (file: string, chain: string[]) => {

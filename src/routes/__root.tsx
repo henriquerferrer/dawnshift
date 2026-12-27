@@ -4,6 +4,7 @@ import {
   HeadContent,
   Outlet,
   Scripts,
+  useMatches,
   useRouter,
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -38,18 +39,19 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 function Root() {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { data: runner, isError, refetch } = useQuery(runnerQuery);
+  // A device on /pair, the one page without navigation, may not read anything yet.
+  const inside = useMatches({ select: (matches) => screenOf(matches)?.staticData.nav !== "none" });
+  const { data: runner, isError, refetch } = useQuery({ ...runnerQuery, enabled: inside });
   const [connected, setConnected] = useState(true);
-  useEffect(
-    () =>
-      followChanges(queryClient, (now) => {
-        setConnected(now);
-        // The queries are read again anyway, but a screen that failed has none to follow.
-        const failed = ({ status }: { status: string }) => status === "error";
-        if (now && router.state.matches.some(failed)) void router.invalidate({ filter: failed });
-      }),
-    [queryClient, router],
-  );
+  useEffect(() => {
+    if (!inside) return;
+    return followChanges(queryClient, (now) => {
+      setConnected(now);
+      // The queries are read again anyway, but a screen that failed has none to follow.
+      const failed = ({ status }: { status: string }) => status === "error";
+      if (now && router.state.matches.some(failed)) void router.invalidate({ filter: failed });
+    });
+  }, [inside, queryClient, router]);
   return (
     <html lang="en">
       <head>
@@ -58,8 +60,8 @@ function Root() {
       <body>
         <AppShell
           reconnecting={!connected}
-          runnerSilent={runner?.alive === false}
-          onReadRunner={isError ? () => void refetch() : undefined}
+          runnerSilent={inside && runner?.alive === false}
+          onReadRunner={inside && isError ? () => void refetch() : undefined}
         >
           <Outlet />
         </AppShell>
