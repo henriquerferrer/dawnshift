@@ -60,3 +60,15 @@ test.each<[string, Record<string, string>, string]>([
 ])("finds %s", (_, files, chain) => {
   expect(forbiddenImports(project(files))).toEqual([chain]);
 });
+
+test.each(["../core/b.js", "../core/b", "../core/b.mts"])("refuses to pass over %s", (name) => {
+  const root = project({
+    "src/app/a.ts": `import "${name}";`,
+    "src/core/b.ts": 'import { spawn } from "node:child_process";',
+  });
+  expect(() => forbiddenImports(root)).toThrow(`imports ${name}, which cannot be followed`);
+});
+
+test("passes over a style sheet", () => {
+  expect(forbiddenImports(project({ "src/app/a.ts": 'import "./a.css";' }))).toEqual([]);
+});

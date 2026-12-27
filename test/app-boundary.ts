@@ -43,6 +43,8 @@ export function forbiddenImports(root: string): string[] {
         found.push([...here, relative(root, target)].join(" > "));
       } else if (/\.tsx?$/.test(target)) {
         visit(target, here);
+      } else if (!/\.(css|json)(\?\w+)?$/.test(name)) {
+        throw new Error(`${file} imports ${name}, which cannot be followed`);
       }
     }
   };
