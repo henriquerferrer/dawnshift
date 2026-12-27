@@ -35,9 +35,25 @@ the Claude plan for the owner; a native app; dark mode; anyone but the owner.
 
 ## Stack
 
-TypeScript on Node 24, one package: `src/shared` (zod contract), `src/server`
-(Hono, better-sqlite3, `@anthropic-ai/claude-agent-sdk`), `src/web` (React, Vite,
-Tailwind v4). Biome, Vitest, Playwright with axe. pnpm and `just`.
+TypeScript on Node 24, one package, two programs that share one SQLite file:
+
+| Program | Built with | Does | Writes |
+|---|---|---|---|
+| **App** | TanStack Start (React, Vite, Nitro for Node), TanStack Query, Tailwind v4 | Screens, pairing, taking answers | devices, commands, answers, push subscriptions |
+| **Runner** | Plain Node, `@anthropic-ai/claude-agent-sdk` | Agents, git, GitHub, merging, alerts | everything else |
+
+- `src/core/`: what both use (the zod contract, the database, the clock).
+- `src/routes/`, `src/app/`, `src/start.ts`: the app. It never imports `src/runner/`, and never runs git or `gh`.
+- `src/runner/`: the runner. `src/cli/`: the `dawnshift` command.
+
+A run lasts hours and must survive restarts, so it does not live in a web server:
+restarting the app never interrupts a run. Biome, Vitest, Playwright with axe.
+pnpm and `just`. The runner and the command line run from source with Node 24's
+own TypeScript support; only the app is built. Versions of `@tanstack/*` and `nitro` are pinned exactly; the
+Start docs call the Nitro plugin "still under active development".
+
+Before writing app code, read the current Start docs (tanstack.com/start/latest):
+server functions, server routes, middleware, import protection, hosting.
 
 ## Vocabulary shared by the items
 
@@ -58,8 +74,12 @@ then `stuck`; Retry allows five more.
 
 - The saved row is the truth; a process is disposable. Work starts at once, and
   any restart carries on from the row (Rakazo's run dispatch).
-- Signals carry no content. The server says "run 3 changed" and the page reads it
+- Signals carry no content. The app says "run 3 changed" and the page reads it
   again (Rakazo).
+- Only the runner changes a run. The app asks, by saving a command.
+- On the Mac mini the app listens on a Unix socket in the data folder, not on a
+  port. Agents may use local ports, so one could take the app's port while it
+  restarts and collect the owner's cookie; they cannot reach the data folder.
 - One isolated folder per feature, and paths are checked before an agent starts
   (Symphony, spec section 9.5). It is a separate clone, not a worktree: a worktree
   shares git's own folder, and a file planted there could run with the owner's
@@ -70,6 +90,8 @@ then `stuck`; Retry allows five more.
 
 ## Assumptions to check while building
 
+- Tailscale on the Mac mini can serve a Unix socket in the owner's data folder.
+  Check this first in F1.17. If it cannot, stop and ask: do not fall back to a port.
 - The Mac mini's Claude login (Max plan) works for Agent SDK runs. The SDK
   quickstart documents API keys; `claude setup-token` documents a subscription
   token for scripts. F1.17's readiness check reports which one is in use.

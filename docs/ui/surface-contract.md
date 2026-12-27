@@ -28,7 +28,8 @@ Inter, hairline borders, and one colour per stage as the only hue.
    you yellow, everything else grey. Always with a word or an icon, never alone.
 9. **States.** Every screen that reads data has loading, empty and failed states
    in plain words. A failed read is never shown as empty, and offers Retry. When
-   the connection drops the screen says so and keeps what it last showed.
+   the connection drops, or the runner is not answering, the screen says so and
+   keeps what it last showed.
 10. **Time.** Stored in UTC, shown in the device's time zone, 24-hour clock.
 11. **Light only.** Both system themes get the light palette in F1.
 
