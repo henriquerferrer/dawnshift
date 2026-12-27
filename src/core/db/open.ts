@@ -24,6 +24,11 @@ export function openDb(path: string, mode: Mode, migrations = MIGRATIONS): Db {
   }
 }
 
+/** One more connection to a database that is already open. It can only read. */
+export function openReader(db: Db): Db {
+  return new Database(db.name, { readonly: true, timeout: PATIENCE });
+}
+
 /** The number of migrations the database has had. */
 export function schemaVersion(db: Db): number {
   return db.pragma("user_version", { simple: true }) as number;

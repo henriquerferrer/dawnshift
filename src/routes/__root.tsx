@@ -1,6 +1,9 @@
-import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { followChanges } from "../app/live.ts";
 
-export const Route = createRootRoute({
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
@@ -14,6 +17,8 @@ export const Route = createRootRoute({
 });
 
 function Root() {
+  const queryClient = useQueryClient();
+  useEffect(() => followChanges(queryClient), [queryClient]);
   return (
     <html lang="en">
       <head>
