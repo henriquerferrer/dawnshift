@@ -67,7 +67,8 @@ request turns out to have merged becomes `merged`. A run in any other status is 
 most one run is open at a time.
 
 Path: build → review → (fix → review)* → publish → checks → (fix → review →
-publish → checks)* → merge → merged. One call to the copied merge driver both
+publish → checks)* → merge → merged. A `fix` with nothing to
+fix goes straight back to `checks`, after one rerun. One call to the copied merge driver both
 waits and merges, so `merged` may also follow `checks` directly. Five `fix` stages,
 then `stuck`; Retry allows five more.
 
