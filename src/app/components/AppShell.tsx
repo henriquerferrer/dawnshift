@@ -1,7 +1,8 @@
 import { Link, useMatches } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import type { Entry } from "../route-data.ts";
+import { type Entry, screenOf } from "../route-data.ts";
 import { Icon } from "./Icon.tsx";
+import { Retry } from "./screen-states.tsx";
 import { Notice } from "./ui/Notice.tsx";
 
 const RUN = "M6 4l10 6-10 6z";
@@ -12,18 +13,22 @@ type Props = {
   /** The app cannot be reached, and the page keeps trying. */
   reconnecting: boolean;
   runnerSilent: boolean;
+  /** Given when it could not be read whether the runner is silent. Reads it again. */
+  onReadRunner?: (() => void) | undefined;
   /** The screen. Its title and its place in the navigation come from its route's `staticData`. */
   children: ReactNode;
 };
 
 /** What every screen shares: the heading, the navigation, and word of a lost connection. */
-export function AppShell({ reconnecting, runnerSilent, children }: Props) {
-  const screen = useMatches({ select: (matches) => matches.at(-1) });
+export function AppShell({ reconnecting, runnerSilent, onReadRunner, children }: Props) {
+  const screen = useMatches({ select: screenOf });
   const { title, nav } = screen?.staticData ?? {};
   // Without a connection, what the page knows of the runner is old.
   const trouble = reconnecting
-    ? "Reconnecting. This is what was here before."
-    : runnerSilent && "The runner is not answering. Nothing moves until it is back.";
+    ? "Reconnecting. What you see may be out of date."
+    : onReadRunner
+      ? "Whether the runner is answering could not be read."
+      : runnerSilent && "The runner is not answering. Nothing moves until it is back.";
   return (
     <div className={nav === "none" ? "" : "wide:pl-sidebar"}>
       {nav !== "none" && <Navigation current={nav} />}
@@ -37,7 +42,9 @@ export function AppShell({ reconnecting, runnerSilent, children }: Props) {
         </h1>
         {/* It stays in sight on a long page. */}
         <div className="sticky top-2 z-10 mt-4">
-          <Notice>{trouble}</Notice>
+          <Notice action={!reconnecting && onReadRunner && <Retry onRetry={onReadRunner} />}>
+            {trouble}
+          </Notice>
         </div>
         <div className="mt-4 mb-6">{children}</div>
         <ScreenStatus status={screen?.status} />

@@ -73,16 +73,21 @@ test("/ goes to Waiting, and Back from Project returns there", async ({ app, pag
   await expect(heading(page)).toHaveText("Waiting");
 });
 
-test("an address that leads nowhere says so, inside the shell", async ({ app, page }) => {
-  seed(app.dataDir, "empty");
-  await app.start();
-  const response = await page.goto(`${app.url}/nowhere`);
-  expect(response?.status()).toBe(404);
-  await expect(heading(page)).toHaveText("Page not found");
-  await expect(page.getByRole("main")).toContainText("Nothing is at this address.");
-  await mainNavigation(page).getByRole("link", { name: "Waiting" }).click();
-  await expect(heading(page)).toHaveText("Waiting");
-});
+for (const address of ["/nowhere", "/waiting/nowhere", "/runs/1/nowhere"]) {
+  test(`${address} leads nowhere and says so, inside the shell`, async ({ app, page }) => {
+    seed(app.dataDir, "empty");
+    await app.start();
+    const response = await page.goto(app.url + address);
+    expect(response?.status()).toBe(404);
+    await expect(heading(page)).toHaveText("Page not found");
+    await expect(page).toHaveTitle("Page not found · Dawnshift");
+    await expect(page.getByRole("main")).toContainText("Nothing is at this address.");
+    await expect(mainNavigation(page).locator("[aria-current]")).toHaveCount(0);
+    await mainNavigation(page).getByRole("link", { name: "Waiting" }).click();
+    await expect(heading(page)).toHaveText("Waiting");
+    await expect(page).toHaveTitle("Waiting · Dawnshift");
+  });
+}
 
 const reconnecting = (page: Page) => page.getByText("Reconnecting.");
 const runnerSilent = (page: Page) => page.getByText("The runner is not answering.");
@@ -140,6 +145,62 @@ test("says that the runner is not answering, for as long as it does not", async 
   runnerAnswers(db);
   db.close();
   await expect(runnerSilent(page)).toBeHidden();
+});
+
+test("a screen that failed while the connection was lost opens once it is back", async ({
+  app,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  seed(app.dataDir, "empty");
+  await app.start();
+  await page.goto(`${app.url}/waiting`);
+  await page.waitForLoadState("networkidle");
+  // No screen reads anything yet, so this one is made to.
+  await page.evaluate(() => {
+    const runs = window.__TSR_ROUTER__?.routesById["/runs/"];
+    if (!runs) throw new Error("there is no such route");
+    runs.options.loader = async () => void (await fetch("/api/health"));
+  });
+  await app.kill();
+  await expect(reconnecting(page)).toBeVisible();
+  await mainNavigation(page).getByRole("link", { name: "Runs" }).click();
+  const failed = page.getByRole("main").locator("[data-state=failed]");
+  await expect(failed).toBeVisible();
+
+  await app.start();
+  await expect(reconnecting(page)).toBeHidden({ timeout: 20_000 });
+  await expect(failed).toBeHidden();
+  await expect(page.getByText("No runs yet.")).toBeVisible();
+});
+
+test("says that it could not read whether the runner answers, and reads it on Retry", async ({
+  app,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  seed(app.dataDir, "empty");
+  await app.start();
+  await page.goto(`${app.url}/waiting`);
+  await page.waitForLoadState("networkidle");
+  let fails = true;
+  await page.route("**/_serverFn/**", (route) =>
+    fails ? route.fulfill({ status: 500 }) : route.fallback(),
+  );
+  const db = openDb(databasePath(app.dataDir), "normal");
+  runnerIsSilent(db);
+  db.close();
+  // The page tries a few times before it gives up.
+  const unread = page.getByText("Whether the runner is answering could not be read.");
+  await expect(unread).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+  await checkLayout(page, "waiting");
+
+  fails = false;
+  await page.getByRole("main").getByRole("button", { name: "Retry" }).press("Enter");
+  await expect(unread).toBeHidden();
+  await expect(runnerSilent(page)).toBeVisible();
+  await expect(page.locator(":focus")).toBeVisible();
 });
 
 // The rest is about the checks above, and about parts that no screen uses yet.
@@ -204,6 +265,16 @@ for (const state of ["ready", "loading", "empty", "failed"] as const) {
   });
 }
 
+// React keeps the screen that was there in the page, hidden, while the next one loads.
+for (const state of ["loading", "failed"] as const) {
+  harnessTest(`it also passes after a page that was empty, ${state}`, async ({ harness, page }) => {
+    await answer(page, ["Run 12"]);
+    const [from, address] = [`${urlOf(harness)}/empty-start`, `${urlOf(harness)}/good`];
+    await checkUnfinished(page, { from, address, nav: "waiting", state }, "Nothing here yet.");
+    await expect(page.getByText("Run 12")).toBeVisible();
+  });
+}
+
 harnessTest(
   "a screen reader is told of loading and failure from a place that stays",
   async ({ harness, page }) => {
@@ -258,9 +329,11 @@ for (const [path, problem] of [
 for (const [path, state, problem] of [
   ["only-a-heading", "ready", "nothing but a heading"],
   ["empty-without-words", "empty", "toHaveText"],
+  ["empty-with-only-a-button", "empty", "no words"],
   ["loading-without-words", "loading", "data-state=loading"],
   ["failed-as-empty", "failed", "data-state=empty"],
   ["failed-as-empty-in-its-own-words", "failed", "No runs yet."],
+  ["failed-with-only-retry", "failed", "no words"],
   ["failed-without-retry", "failed", "Retry"],
   ["retry-does-nothing", "failed", "stays after the data came"],
 ] as const) {

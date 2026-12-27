@@ -1,16 +1,35 @@
 // The rules of docs/ui/surface-contract.md that a browser can check, for any page.
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { PageRoute, State } from "../src/app/route-data.ts";
 
 const WIDTHS = [360, 390, 1280];
 const SIDEBAR_FROM = 900;
 const ENTRIES = { waiting: "Waiting", runs: "Runs", project: "Project" };
-const CONTROLS = "a, button, input, select, summary, textarea, [role=button], [tabindex='0']";
+const PRESSED = "a, button, input, select, summary, textarea, [role=button]";
+const CONTROLS = `${PRESSED}, [tabindex='0']`;
 
 const main = (page: Page) => page.getByRole("main");
-/** The shared controls for these states say which one they show. */
-const mark = (page: Page, state: State) => main(page).locator(`[data-state=${state}]`);
+/**
+ * The shared controls for these states say which one they show. While a screen loads, React keeps
+ * the one before it in the page, hidden, and that one's state does not count.
+ */
+const mark = (page: Page, state: State) =>
+  main(page).locator(`[data-state=${state}]`).filter({ visible: true });
+
+/** The text that can be seen, without that of controls: "Retry" does not say what happened. */
+const wordsOf = (locator: Locator) =>
+  locator.evaluate((element, pressed) => {
+    const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let words = "";
+    while (texts.nextNode()) {
+      const parent = texts.currentNode.parentElement;
+      if (parent?.checkVisibility({ visibilityProperty: true }) && !parent.closest(pressed)) {
+        words += texts.currentNode.nodeValue;
+      }
+    }
+    return words;
+  }, PRESSED);
 
 async function checkNavigation(page: Page, width: number, current: PageRoute["nav"]) {
   const navigation = page.getByRole("navigation", { name: "Main" });
@@ -73,6 +92,7 @@ export async function checkState(page: Page, state: State): Promise<void> {
   }
   await expect(mark(page, state)).toBeVisible();
   await expect(mark(page, state)).toHaveText(/\p{L}/u);
+  expect(await wordsOf(mark(page, state)), "no words but those of a control").toMatch(/\p{L}/u);
 }
 
 /** What the page says when there is nothing. */
@@ -132,7 +152,7 @@ export async function checkUnfinished(
   if (state === "loading") {
     letThrough();
   } else {
-    if (empty) await expect(main(page)).not.toContainText(empty);
+    if (empty) await expect(main(page)).not.toContainText(empty, { useInnerText: true });
     const retry = mark(page, "failed").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
     letThrough();

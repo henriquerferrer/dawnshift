@@ -1,9 +1,16 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+import {
+  createRootRouteWithContext,
+  HeadContent,
+  Outlet,
+  Scripts,
+  useRouter,
+} from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AppShell } from "../app/components/AppShell.tsx";
 import { runnerQuery } from "../app/functions/status.ts";
 import { followChanges } from "../app/live.ts";
+import { screenOf } from "../app/route-data.ts";
 import theme from "../app/theme.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -17,7 +24,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: `${matches.at(-1)?.staticData.title} · Dawnshift` },
+      { title: `${screenOf(matches)?.staticData.title} · Dawnshift` },
     ],
     links: [
       { rel: "stylesheet", href: theme },
@@ -30,16 +37,30 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function Root() {
   const queryClient = useQueryClient();
-  const { data: runner } = useQuery(runnerQuery);
+  const router = useRouter();
+  const { data: runner, isError, refetch } = useQuery(runnerQuery);
   const [connected, setConnected] = useState(true);
-  useEffect(() => followChanges(queryClient, setConnected), [queryClient]);
+  useEffect(
+    () =>
+      followChanges(queryClient, (now) => {
+        setConnected(now);
+        // The queries are read again anyway, but a screen that failed has none to follow.
+        const failed = ({ status }: { status: string }) => status === "error";
+        if (now && router.state.matches.some(failed)) void router.invalidate({ filter: failed });
+      }),
+    [queryClient, router],
+  );
   return (
     <html lang="en">
       <head>
         <HeadContent />
       </head>
       <body>
-        <AppShell reconnecting={!connected} runnerSilent={runner?.alive === false}>
+        <AppShell
+          reconnecting={!connected}
+          runnerSilent={runner?.alive === false}
+          onReadRunner={isError ? () => void refetch() : undefined}
+        >
           <Outlet />
         </AppShell>
         <Scripts />

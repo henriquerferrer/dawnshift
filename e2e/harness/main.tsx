@@ -6,12 +6,13 @@ import {
   createRouter,
   Outlet,
   RouterProvider,
+  useRouter,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../src/app/theme.css";
 import { AppShell } from "../../src/app/components/AppShell.tsx";
-import { SCREEN_STATES, ScreenFailed } from "../../src/app/components/screen-states.tsx";
+import { Retry, SCREEN_STATES, ScreenFailed } from "../../src/app/components/screen-states.tsx";
 import { Button } from "../../src/app/components/ui/Button.tsx";
 import { EmptyState } from "../../src/app/components/ui/EmptyState.tsx";
 
@@ -69,8 +70,19 @@ const RetryNothing = () => (
   </div>
 );
 
+/** A Retry that works, with no word of what failed. */
+const OnlyRetry = () => {
+  const router = useRouter();
+  return (
+    <div data-state="failed">
+      <Retry onRetry={() => void router.invalidate()} />
+    </div>
+  );
+};
+
 const routeTree = root.addChildren([
   page("/start", {}),
+  page("/empty-start", { ready: () => <EmptyState>Nothing here yet.</EmptyState> }),
   page("/good", {}),
   page("/no-navigation", { nav: "none" }),
 
@@ -92,6 +104,9 @@ const routeTree = root.addChildren([
 
   page("/only-a-heading", { ready: () => null }),
   page("/empty-without-words", { empty: () => <EmptyState>{null}</EmptyState> }),
+  page("/empty-with-only-a-button", {
+    empty: () => <EmptyState action={<Button>Start a run</Button>}>{null}</EmptyState>,
+  }),
   page("/loading-without-words", { pending: () => null }),
   page("/failed-as-empty", { failed: () => <EmptyState>No runs yet.</EmptyState> }),
   page("/failed-as-empty-in-its-own-words", {
@@ -102,6 +117,7 @@ const routeTree = root.addChildren([
       </>
     ),
   }),
+  page("/failed-with-only-retry", { failed: OnlyRetry }),
   page("/failed-without-retry", { failed: () => <p data-state="failed">It failed.</p> }),
   page("/retry-does-nothing", { failed: RetryNothing }),
 ]);

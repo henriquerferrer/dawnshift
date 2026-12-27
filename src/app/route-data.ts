@@ -1,4 +1,4 @@
-import { type AnyRoute, createRouter } from "@tanstack/react-router";
+import { type AnyRoute, type AnyRouteMatch, createRouter } from "@tanstack/react-router";
 
 /** An entry of the main navigation. */
 export type Entry = "waiting" | "runs" | "project";
@@ -34,6 +34,13 @@ export type PageRoute = {
   nav: Entry | "none";
   states: readonly State[];
 };
+
+/** The route on screen. An address with more after it than its route knows shows "not found". */
+export function screenOf<Match extends Pick<AnyRouteMatch, "_notFound">>(
+  matches: readonly Match[],
+): Match | undefined {
+  return matches.find((match) => match._notFound) ?? matches.at(-1);
+}
 
 function leadsTo(address: string, route: string): boolean {
   const parts = address.split("/");

@@ -5,8 +5,10 @@ import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { signal } from "../src/core/changes.ts";
 import { readAnswer, sendCommand } from "../src/core/commands.ts";
-import { type Db, openDb } from "../src/core/db/open.ts";
+import type { Signal } from "../src/core/contract.ts";
+import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { type App, test as base } from "./app.ts";
 import { runnerAnswers, runnerIsSilent } from "./seed.ts";
 
@@ -23,8 +25,21 @@ test.describe.configure({ mode: "parallel" });
 
 const notice = (page: Page) => page.getByText("The runner is not answering.");
 
-/** Opens the page and returns a check that it was not loaded again since. */
+/**
+ * Opens the page and returns a check that it was not loaded again since. The page keeps what its
+ * stream brings, for `hears`.
+ */
 async function openPage(page: Page, url: string): Promise<() => Promise<void>> {
+  await page.addInitScript(() => {
+    const signals: unknown[] = [];
+    Object.assign(window, { signals });
+    window.EventSource = class extends EventSource {
+      constructor(address: string | URL) {
+        super(address);
+        this.addEventListener("message", ({ data }) => signals.push(JSON.parse(data)));
+      }
+    };
+  });
   const streaming = page.waitForResponse("**/api/events");
   await page.goto(url);
   expect((await streaming).status()).toBe(200);
@@ -34,22 +49,16 @@ async function openPage(page: Page, url: string): Promise<() => Promise<void>> {
   };
 }
 
-/** The next signal that reaches the page. Resolves once the page listens. */
-async function nextSignal(page: Page): Promise<() => Promise<unknown>> {
-  const signal = await page.evaluateHandle(async () => {
-    const source = new EventSource("/api/events");
-    const next = new Promise((resolve) => {
-      source.onmessage = ({ data }) => {
-        source.close();
-        resolve(JSON.parse(data));
-      };
-    });
-    await new Promise((resolve) => {
-      source.onopen = resolve;
-    });
-    return { next };
-  });
-  return () => signal.evaluate(({ next }) => next);
+/** Waits for a signal to arrive on the page's own stream. */
+const hears = (page: Page, signal: Signal) =>
+  expect
+    .poll(() => page.evaluate(() => (window as unknown as { signals: unknown[] }).signals))
+    .toContainEqual(signal);
+
+/** Saves a change that only the signal itself tells of, unlike the runner's silence. */
+function change(db: Db, id: string): Signal {
+  write(db, () => signal(db, "question", id));
+  return { topic: "question", id };
 }
 
 test("hears that a command was answered, and shows a notice while the runner is dead", async ({
@@ -63,9 +72,8 @@ test("hears that a command was answered, and shows a notice while the runner is 
   const notReloaded = await openPage(page, app.url);
   await expect(notice(page)).toBeHidden();
 
-  const heard = await nextSignal(page);
   const id = sendCommand(db, "dance");
-  expect(await heard()).toEqual({ topic: "command", id: String(id) });
+  await hears(page, { topic: "command", id: String(id) });
   expect(readAnswer(db, id)).toMatchObject({ ok: false });
 
   await app.killRunner();
@@ -86,6 +94,7 @@ test("shows a change made after the stream was idle for a minute", async ({ app,
   const notReloaded = await openPage(page, app.url);
   await expect(notice(page)).toBeVisible();
   await page.waitForTimeout(62_000);
+  await hears(page, change(db, "after the minute"));
   runnerAnswers(db);
   await expect(notice(page)).toBeHidden();
   expect(streams).toBe(1);
@@ -174,6 +183,7 @@ test("reconnects by itself when the app is back, and shows what changed meanwhil
     await expect(notice(page)).toBeVisible({ timeout: 15_000 });
 
     // The stream works again too.
+    await hears(page, change(db, "after the break"));
     runnerAnswers(db);
     await expect(notice(page)).toBeHidden();
     await notReloaded();

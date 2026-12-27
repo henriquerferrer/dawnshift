@@ -8,25 +8,27 @@ export function ScreenLoading() {
   return <Skeleton label="Loading" />;
 }
 
+/** For the notice of a failed read. */
+export function Retry({ onRetry }: { onRetry: () => void }) {
+  return (
+    <Button
+      onClick={({ currentTarget }) => {
+        // This button goes when the read works, and focus must not go with it.
+        currentTarget.closest("main")?.querySelector("h1")?.focus();
+        onRetry();
+      }}
+    >
+      Retry
+    </Button>
+  );
+}
+
 /** For a screen whose data could not be read. */
 export function ScreenFailed() {
   const router = useRouter();
   return (
     <div data-state="failed">
-      <Notice
-        kind="needs-you"
-        action={
-          <Button
-            onClick={({ currentTarget }) => {
-              // This button goes when the screen comes back, and focus must not go with it.
-              currentTarget.closest("main")?.querySelector("h1")?.focus();
-              void router.invalidate();
-            }}
-          >
-            Retry
-          </Button>
-        }
-      >
+      <Notice kind="needs-you" action={<Retry onRetry={() => void router.invalidate()} />}>
         This screen could not be loaded.
       </Notice>
     </div>
