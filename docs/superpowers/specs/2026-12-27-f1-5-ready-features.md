@@ -16,7 +16,9 @@ a list nor a reason. The runner writes it; the app reads it.
 - What runs in the clone gets a fixed environment: a fixed `PATH`, no `HOME`, no login, no git
   settings of the computer, hooks off and links as text files.
 - The programs run there are git and Dawnshift's own copies of sweap's two scripts.
-- `backlog.dir` comes from the project, so a path that leaves the project is refused.
+- `backlog.dir` comes from the project, so a path that leaves the project is refused. It is read by
+  `audit-gate.sh`'s own line, so the folder that is checked is the one the script works on.
+- The scripts are not run on a file that names another one by a path with `../` in it.
 - `checkout` comes from `projects.json`, and its files are deleted, so it has to be in the data
   folder, and a folder that has files and is not a clone is left alone.
 - A program in the clone gets five minutes, so a dead network does not hold the turn for good.

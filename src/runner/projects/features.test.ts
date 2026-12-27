@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Feature } from "../../core/contract.ts";
@@ -184,6 +184,104 @@ test.each(["../outside/", "/tmp/", "a/../../outside", ".."])(
     put(fixture.root, { "data/checkouts/outside/F1.1.md": "secret" });
     fixture.commit({ "CLAUDE.md": `backlog.dir: ${folder}\n` });
     await expect(list()).rejects.toThrow(`backlog.dir is ${folder}, which is not in the project`);
+  },
+);
+
+// What JavaScript takes for the start of a line or a blank, and sweap's script does not.
+test.each(["\r", "\u2028", "\u2029"])(
+  "refuses a folder outside the project after the line break %j, as the audit check reads it",
+  async (lineBreak) => {
+    // Read from there, the done F9.1 would be a milestone without its audit.
+    put(fixture.root, { "outside/F9.1.md": "---\nstatus: done\n---\n" });
+    fixture.commit({
+      "CLAUDE.md": `x${lineBreak}backlog.dir: roadmap/\nbacklog.dir: ../../../outside/\n`,
+      ...item("F2.1"),
+    });
+    await expect(list()).rejects.toThrow(
+      "backlog.dir is ../../../outside/, which is not in the project",
+    );
+  },
+);
+
+test("finds a link in the folder that the audit check reads", async () => {
+  put(fixture.root, { "outside/F9.1.md": "---\nstatus: done\n---\n" });
+  fixture.commit({
+    "CLAUDE.md": "x\rbacklog.dir: roadmap/\nbacklog.dir: other/\n",
+    ...item("F2.1"),
+    "other/F2.2.md": item("F2.2")["roadmap/F2.2.md"] as string,
+  });
+  symlinkSync(join(fixture.root, "outside/F9.1.md"), join(fixture.origin, "other/F9.1.md"));
+  fixture.commit({});
+  const reason = "other/F9.1.md is a link, so its milestone audits cannot be checked";
+  expect(await list()).toEqual([
+    ["F2.2", "not_ready", reason],
+    ["F9.1", "not_ready", reason],
+  ]);
+});
+
+test("a no-break space in the setting does not hide an audit that is owed", async () => {
+  fixture.commit({
+    "CLAUDE.md": "backlog.dir: roadmap/\u00a0# one file each\n",
+    ...item("F1.1", { status: "done" }),
+    ...item("F2.1"),
+  });
+  await expect(list()).rejects.toThrow("the project has no folder roadmap/\u00a0# one file each/");
+});
+
+test("refuses a folder whose name is not text", async () => {
+  fixture.commit(item("F2.1"));
+  writeFileSync(
+    join(fixture.origin, "CLAUDE.md"),
+    Buffer.from("backlog.dir: roadmap\xff/\n", "latin1"),
+  );
+  fixture.commit({});
+  await expect(list()).rejects.toThrow("which cannot be read safely");
+});
+
+test("refuses a folder whose name the scripts would take for an option", async () => {
+  fixture.commit({
+    "CLAUDE.md": "backlog.dir: -x/\n",
+    "-x/F2.1.md": item("F2.1")["roadmap/F2.1.md"] as string,
+  });
+  await expect(list()).rejects.toThrow("backlog.dir is -x/, which cannot be read safely");
+});
+
+test("does not open the file outside the project that an audit record names", async () => {
+  const followUp = item("F1.2", { followup_of: "F1" })["roadmap/F1.2.md"] as string;
+  put(fixture.root, { "outside/F1.2.md": followUp });
+  const start = fixture.commit(item("F1.1"));
+  const end = fixture.commit(item("F1.1", { status: "done" }));
+  const record = (auditRecord("F1", start, end)["roadmap/audits/F1.md"] as string)
+    .replace("raw: 0", "raw: 1")
+    .replace("confirmed: 0", "confirmed: 1");
+  fixture.commit({
+    "roadmap/audits/F1.md": `${record}\n### A finding\ndisposition: followup ../../../../outside/F1.2\n`,
+    ...item("F2.1"),
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "done", null],
+    [
+      "F2.1",
+      "not_ready",
+      "roadmap/audits/F1.md names a file outside its folder, so milestone audits cannot be checked",
+    ],
+  ]);
+});
+
+// The lint drops the brackets, so the second one is the first one again.
+test.each(["../../../../outside/F1.2", ".[.]/../../../outside/F1.2"])(
+  "does not look for the file outside the project that a feature depends on as %s",
+  async (name) => {
+    fixture.commit({ ...item("F2.1"), ...item("F2.2", { depends_on: `[${name}]` }) });
+    const reason =
+      "roadmap/F2.2.md names a file outside its folder, so milestone audits cannot be checked";
+    const expected = [
+      ["F2.1", "not_ready", reason],
+      ["F2.2", "not_ready", reason],
+    ];
+    expect(await list()).toEqual(expected);
+    put(fixture.root, { "outside/F1.2.md": "a file" });
+    expect(await list()).toEqual(expected);
   },
 );
 

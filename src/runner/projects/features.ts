@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { isAbsolute, join, normalize } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Feature } from "../../core/contract.ts";
 import { git, runIn, withFreshCheckout } from "./checkout.ts";
@@ -9,15 +9,26 @@ import type { Project } from "./project.ts";
 const HOOKS = fileURLToPath(new URL("../../../vendor/sweap/hooks/", import.meta.url));
 const LINTS_AT_ONCE = 8;
 
+/**
+ * Prints the folder audit-gate.sh works on, by running that script's own line that reads settings.
+ * Another way to read it could find another folder, and the checks here would be on the wrong one.
+ */
+const PRINT_BACKLOG_DIR = `
+eval "$(grep '^cfg_get()' "$1")"
+dir="$(cfg_get 'backlog\\.dir')" && printf %s "\${dir:-roadmap/}"
+`;
+
 type Item = { id: string; path: string; isLink: boolean; body: string; keys: Map<string, string> };
 
 /** The features on the project's default branch as it is now, in the order sweap takes them. */
 export function listFeatures(project: Project): Promise<Feature[]> {
   return withFreshCheckout(project, async () => {
-    const items = await readItems(project, await backlogDir(project));
+    const dir = await backlogDir(project);
+    const items = await readItems(project, dir);
     items.sort(compare);
-    const obstacle = await findObstacle(project, items);
-    const malformed = await lint(project, items);
+    const strays = await findStrays(project, dir);
+    const obstacle = await findObstacle(project, items, strays);
+    const malformed = await lint(project, items, strays);
     return items.map((item) => {
       const isDone = item.keys.get("status") === "done" && !malformed.has(item);
       const reason = isDone
@@ -30,25 +41,18 @@ export function listFeatures(project: Project): Promise<Feature[]> {
   });
 }
 
-/**
- * The folder of the project's item files, such as `roadmap/`. Belongs in `withFreshCheckout`. Reads
- * the setting the way audit-gate.sh does, which has to look in the same folder.
- */
-export async function backlogDir({ checkout }: Project): Promise<string> {
-  let config = "";
-  try {
-    config = await readFile(join(checkout, "CLAUDE.md"), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const line = /^backlog\.dir:(.*)$/m.exec(config)?.[1] ?? "";
-  const dir =
-    line
-      .trim()
-      .replace(/\s#.*$/, "")
-      .trim() || "roadmap/";
+/** The folder of the project's item files, such as `roadmap/`. Belongs in `withFreshCheckout`. */
+export async function backlogDir(project: Project): Promise<string> {
+  const args = ["-c", PRINT_BACKLOG_DIR, "bash", join(HOOKS, "audit-gate.sh")];
+  const { status, stdout: dir, stderr } = await runIn(project, "/bin/bash", args);
+  if (status !== 0) throw new Error(`cannot read backlog.dir: ${stderr.trim() || status}`);
   if (isAbsolute(dir) || normalize(dir).split("/")[0] === "..") {
     throw new Error(`backlog.dir is ${dir}, which is not in the project`);
+  }
+  // Bytes that are not text would name another folder here than in the script, and the script's
+  // programs would take a dash for an option.
+  if (dir.includes("\ufffd") || dir.startsWith("-")) {
+    throw new Error(`backlog.dir is ${dir}, which cannot be read safely`);
   }
   return dir.endsWith("/") ? dir : `${dir}/`;
 }
@@ -96,11 +100,35 @@ function compare(a: Item, b: Item): number {
   return order || a.id.localeCompare(b.id);
 }
 
+/**
+ * The files in the folder that name another one by a path with `../` in it. Sweap's scripts would
+ * look for that one, or open it, also outside the project.
+ */
+async function findStrays({ checkout }: Project, dir: string): Promise<string[]> {
+  const entries = await readdir(join(checkout, dir), { recursive: true, withFileTypes: true });
+  const strays: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    // The scripts drop these characters, which can hide the dots from a search.
+    const text = (await readFile(path, "utf8")).replace(/[[\]\0]/g, "");
+    if (/(^|\n)(depends_on|disposition|open_at_audit):[^\n]*\.\.\//.test(text)) {
+      strays.push(dir + relative(join(checkout, dir), path));
+    }
+  }
+  return strays.sort();
+}
+
 /** What keeps the whole project from going on: an audit that is owed, or a hand-off that is not one. */
-async function findObstacle(project: Project, items: Item[]): Promise<string | null> {
+async function findObstacle(
+  project: Project,
+  items: Item[],
+  strays: string[],
+): Promise<string | null> {
   // The check unpacks the branch into a folder of its own, where a link would be a link again.
   const link = items.find((item) => item.isLink);
   if (link) return `${link.path} is a link, so its milestone audits cannot be checked`;
+  if (strays[0] !== undefined) return strayReason(strays[0]);
 
   // The project's branch as it was just fetched, which is also what the folder holds.
   const main = { SWEAP_MAIN_REF: `origin/${project.defaultBranch}` };
@@ -116,13 +144,21 @@ async function findObstacle(project: Project, items: Item[]): Promise<string | n
   throw new Error(`audit-gate.sh failed: ${failures.join("; ") || stderr.trim() || status}`);
 }
 
-/** The lint's reasons, for the items that fail it. */
-async function lint(project: Project, items: Item[]): Promise<Map<Item, string>> {
+function strayReason(path: string): string {
+  return `${path} names a file outside its folder, so milestone audits cannot be checked`;
+}
+
+/** The lint's reasons, for the items that fail it. It does not run on the strays. */
+async function lint(project: Project, items: Item[], strays: string[]): Promise<Map<Item, string>> {
   const malformed = new Map<Item, string>();
   const script = join(HOOKS, "roadmap-lint.sh");
   const waiting = items.values();
   const work = async () => {
     for (const item of waiting) {
+      if (strays.includes(item.path)) {
+        malformed.set(item, strayReason(item.path));
+        continue;
+      }
       const { status, stdout, stderr } = await runIn(project, "/bin/bash", [script, item.path]);
       if (status === 0) continue;
       const reasons = stdout
