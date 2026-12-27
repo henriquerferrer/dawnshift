@@ -1,7 +1,8 @@
 # Surface contract
 
 Version 1 · 2026-12-26. What every Dawnshift screen shares. It changes only in
-`/sweap:roadmap`, or in a PR that closes the look-over item (F1.19).
+`/sweap:roadmap`, or in a PR that closes the look-over item (F1.19). One exception:
+F1.10 fills in the exemplar line.
 
 **Aesthetic:** a calm, monochrome control room: white ground, near-black ink,
 Inter, hairline borders, and one colour per stage as the only hue.

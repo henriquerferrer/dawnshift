@@ -39,8 +39,8 @@ TypeScript on Node 24, one package, two programs that share one SQLite file:
 
 | Program | Built with | Does | Writes |
 |---|---|---|---|
-| **App** | TanStack Start (React, Vite, Nitro for Node), TanStack Query, Tailwind v4 | Screens, pairing, taking answers | devices, commands, answers, push subscriptions |
-| **Runner** | Plain Node, `@anthropic-ai/claude-agent-sdk` | Agents, git, GitHub, merging, alerts | everything else |
+| **App** | TanStack Start (React, Vite, Nitro for Node), TanStack Query, Tailwind v4 | Screens, pairing, taking answers | devices, pairing codes and wrong tries, commands, answers, push subscriptions, and the `changes` rows for these |
+| **Runner** | Plain Node, `@anthropic-ai/claude-agent-sdk` | Agents, git, GitHub, merging, alerts | everything else, with its `changes` rows |
 
 - `src/core/`: what both use (the zod contract, the database, the clock).
 - `src/routes/`, `src/app/`, `src/start.ts`: the app. It never imports `src/runner/`, and never runs git or `gh`.
@@ -62,7 +62,8 @@ A **run** takes one feature through the loop. It has a `stage` and a `status`:
 - `stage`: `build` · `review` · `fix` · `publish` · `checks` · `merge`
 - `status`: `running` · `waiting_answer` · `waiting_usage` · `stuck` · `stopped` · `merged`
 
-`stopped` and `merged` are final. A run in any other status is *open*, and at
+`stopped` and `merged` are final, with one exception: a stopped run whose pull
+request turns out to have merged becomes `merged`. A run in any other status is *open*, and at
 most one run is open at a time.
 
 Path: build → review → (fix → review)* → publish → checks → (fix → review →
