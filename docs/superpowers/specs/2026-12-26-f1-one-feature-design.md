@@ -30,7 +30,7 @@ as the only thing the owner touched.
 
 **Not in F1:** several projects or the Floor (F2); planning or writing features
 from the phone (F3); audits, product checks and reports (F4); more than one run
-at a time; a separate `ui` review for features tagged `ui`; holding back part of
+at a time; a separate `ui` or `migration` review for features with those tags; holding back part of
 the Claude plan for the owner; a native app; dark mode; anyone but the owner.
 
 ## Stack
@@ -66,11 +66,29 @@ A **run** takes one feature through the loop. It has a `stage` and a `status`:
 request turns out to have merged becomes `merged`. A run in any other status is *open*, and at
 most one run is open at a time.
 
-Path: build → review → (fix → review)* → publish → checks → (fix → review →
-publish → checks)* → merge → merged. A `fix` with nothing to
-fix goes straight back to `checks`, after one rerun. One call to the copied merge driver both
-waits and merges, so `merged` may also follow `checks` directly. Five `fix` stages,
-then `stuck`; Retry allows five more.
+Every step a run can take. F1.6 builds exactly this table, and a pair that is not
+in it throws:
+
+| Stage | Outcome | Next |
+|---|---|---|
+| `build` | `done` | `review` |
+| `review` | `done` | `publish` |
+| `review` | `findings` | `fix` |
+| `fix` | `done` | `review` |
+| `fix` | `nothing_to_fix` (only after a failed check) | `checks`, after one rerun |
+| `build`, `fix` | `asked` | same stage, `waiting_answer` |
+| `publish` | `done` | `checks` |
+| `publish` | `findings` (the base branch conflicts) | `fix` |
+| `checks`, `merge` | `findings` (a check failed because of the code) | `fix` |
+| `checks`, `merge` | `behind` | `publish`, which merges the base branch in first |
+| `checks` | `merging` | `merge` |
+| `checks`, `merge` | `merged` | status `merged` |
+| `build`, `review`, `fix` | `usage_limit` | same stage, `waiting_usage` |
+| any | `failed` (worth trying again) | same stage after 1 and 5 minutes, then `stuck` |
+| any | `stuck` (trying again will not help) | status `stuck` at once |
+
+A run gets five `fix` stages, then `stuck`; Retry repeats the stage it stopped in
+and allows five more. Stop works in every open status.
 
 ## Principles, and where they come from
 
