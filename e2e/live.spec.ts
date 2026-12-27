@@ -169,8 +169,10 @@ test("reconnects by itself when the app is back, and shows what changed meanwhil
 }) => {
   test.setTimeout(60_000);
   runnerAnswers(db);
-  await app.start();
   const proxy = await startProxy(app);
+  // As with `tailscale serve`, the browser knows the app by the proxy's address.
+  app.setOrigin(proxy.url);
+  await app.start();
   try {
     const notReloaded = await openPage(page, proxy.url);
     await app.kill();

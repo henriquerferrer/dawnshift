@@ -1,0 +1,91 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { openDb } from "../core/db/open.ts";
+import { listDevices, pairDevice } from "../core/devices.ts";
+import { databasePath } from "../core/settings.ts";
+
+let dir: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "dawnshift-cli-"));
+});
+
+afterEach(() => rmSync(dir, { recursive: true }));
+
+function dawnshift(...args: string[]) {
+  const { stdout, stderr, status } = spawnSync(
+    process.execPath,
+    [resolve("src/cli/main.ts"), ...args],
+    { encoding: "utf8", env: { ...process.env, TZ: "Asia/Kathmandu", DAWNSHIFT_DATA_DIR: dir } },
+  );
+  return { stdout, stderr, status };
+}
+
+/** Pairs a device with the code that the command prints. */
+function pairWithPrintedCode(name: string) {
+  const { stdout, status } = dawnshift("pair");
+  expect(status).toBe(0);
+  const code = /^ {2}(\S{8})$/m.exec(stdout)?.[1];
+  if (!code) throw new Error(`no code in: ${stdout}`);
+  const db = openDb(databasePath(dir), "normal");
+  const result = pairDevice(db, { code, name, address: "" });
+  db.close();
+  expect(result.ok).toBe(true);
+  return stdout;
+}
+
+test("pair prints the address to open and a code that works", () => {
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({ origin: "https://mini.example.ts.net" }),
+  );
+  const printed = pairWithPrintedCode("iPhone");
+  expect(printed).toContain("https://mini.example.ts.net/pair");
+  expect(printed).toContain("10 minutes");
+});
+
+test("pair says so when the settings have no origin", () => {
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ port: 7001 }));
+  const { stdout, stderr } = dawnshift("pair");
+  expect(stdout).toContain("http://127.0.0.1:7001/pair");
+  expect(stderr).toContain("origin");
+});
+
+test("devices lists the paired devices, and remove revokes one", () => {
+  expect(dawnshift("devices")).toMatchObject({ stdout: "No device is paired.\n", status: 0 });
+  pairWithPrintedCode("iPhone");
+  pairWithPrintedCode("Work laptop");
+  const db = openDb(databasePath(dir), "normal");
+  const [phone, laptop] = listDevices(db);
+  if (!phone || !laptop) throw new Error("the devices are not there");
+
+  const { stdout } = dawnshift("devices");
+  expect(stdout).toMatch(
+    new RegExp(`^${phone.id} +iPhone +paired \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$`, "m"),
+  );
+  expect(stdout).toMatch(new RegExp(`^${laptop.id} +Work laptop `, "m"));
+
+  expect(dawnshift("devices", "remove", String(phone.id))).toMatchObject({
+    stdout: "Removed iPhone.\n",
+    status: 0,
+  });
+  expect(listDevices(db)).toEqual([laptop]);
+  db.close();
+  // Five processes, one after another.
+}, 60_000);
+
+test.each([
+  ["a device that is not there", ["devices", "remove", "12"], "no device 12"],
+  ["a device by its name", ["devices", "remove", "iPhone"], "Usage"],
+  ["no command", [], "Usage"],
+  ["an unknown command", ["dance"], "Usage"],
+  ["something after the command", ["pair", "now"], "Usage"],
+])("refuses %s and says what is wrong", (_, args, problem) => {
+  const { stdout, stderr, status } = dawnshift(...args);
+  expect(stderr).toContain(problem);
+  expect(stdout).toBe("");
+  expect(status).toBe(1);
+});

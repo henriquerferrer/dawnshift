@@ -1,17 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { build, copyProject } from "./build.ts";
 
 let copy: string;
 
 beforeEach(() => {
-  copy = realpathSync(mkdtempSync(join(tmpdir(), "dawnshift-build-")));
-  for (const name of ["src", "vite.config.ts", "package.json", "tsconfig.json"]) {
-    cpSync(name, join(copy, name), { recursive: true });
-  }
-  symlinkSync(resolve("node_modules"), join(copy, "node_modules"));
+  copy = copyProject();
 });
 
 afterEach(() => rmSync(copy, { recursive: true }));
@@ -29,14 +24,9 @@ function Home() {
 }
 `,
   );
-  const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { encoding: "utf8" });
-  const build = spawnSync(resolve("node_modules/.bin/vite"), ["build"], {
-    cwd: copy,
-    encoding: "utf8",
-    env: { ...process.env, GIT_DIR: gitDir.trim(), NODE_ENV: "production" },
-  });
-  expect(build.stdout + build.stderr).toMatch(
+  const { status, output } = build(copy);
+  expect(output).toMatch(
     /Import denied in client environment[\s\S]*src\/core\/db\/[\s\S]*Importer: src\/routes\/index\.tsx/,
   );
-  expect(build.status).not.toBe(0);
+  expect(status).not.toBe(0);
 }, 120_000);

@@ -1,6 +1,12 @@
-import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
+import { createStart } from "@tanstack/react-start";
+import {
+  requireDevice,
+  requireDeviceInProcess,
+  requireOwnOrigin,
+  requireSameSite,
+} from "./app/auth/middleware.ts";
 
-// Start adds this check by itself only when there is no src/start.ts.
-const csrf = createCsrfMiddleware({ filter: ({ handlerType }) => handlerType === "serverFn" });
-
-export const startInstance = createStart(() => ({ requestMiddleware: [csrf] }));
+export const startInstance = createStart(() => ({
+  requestMiddleware: [requireOwnOrigin, requireSameSite, requireDevice],
+  functionMiddleware: [requireDeviceInProcess],
+}));

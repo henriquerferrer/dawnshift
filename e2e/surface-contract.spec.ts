@@ -3,25 +3,19 @@
 import { resolve } from "node:path";
 import { test as base, expect, type Page } from "@playwright/test";
 import tailwindcss from "@tailwindcss/vite";
-import type { AnyRoute } from "@tanstack/react-router";
 import viteReact from "@vitejs/plugin-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { createServer, type Plugin, runnerImport, type ViteDevServer } from "vite";
+import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { pagesOf } from "../src/app/route-data.ts";
 import { openDb } from "../src/core/db/open.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { freePort, test } from "./app.ts";
+import { readRouteTree } from "./route-tree.ts";
 import { runnerAnswers, runnerIsSilent, seed } from "./seed.ts";
 import { checkLayout, checkState, checkUnfinished, emptyWords } from "./surface-contract.ts";
 
-// Vite reads the tree because Node cannot: the routes import a style sheet.
-const { module } = await runnerImport<{ routeTree: AnyRoute }>(resolve("src/routeTree.gen.ts"), {
-  configFile: false,
-  logLevel: "error",
-  define: { __APP_VERSION__: '"test"' },
-});
-const PAGES = pagesOf(module.routeTree);
+const PAGES = pagesOf(await readRouteTree());
 
 test.describe.configure({ mode: "parallel" });
 
