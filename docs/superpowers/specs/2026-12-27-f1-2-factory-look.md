@@ -9,6 +9,8 @@ The item file `roadmap/F1.2.md` is the spec; this note adds what it leaves open.
   F1.4's pairing need no exception for it.
 - **Tailwind's own theme is not loaded.** A class such as `bg-red-500` therefore produces nothing;
   colours, type sizes and control heights come from `theme.css`.
+- **Round brackets are refused like square ones**, a plain token such as `w-(--container-dialog)`
+  included, by the owner's answer of 2026-12-27. What a screen lacks gets a class in `theme.css`.
 - **Colour by name.** `src/app/components/ui/looks.ts` gives each stage and status of the design
   note its word, icon and colours, following clause 8 of the surface contract: build is blue, review
   magenta, checks amber, merged green, a waiting answer and a stuck run yellow, the rest grey.

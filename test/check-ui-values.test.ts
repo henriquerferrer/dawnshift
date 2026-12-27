@@ -79,6 +79,40 @@ test.each([
 });
 
 test.each([
+  "p-(--x,13px)",
+  "bg-(--x,red)",
+  "text-(length:--x,13px)",
+  "text-(color:--x,crimson)",
+  "bg-(--x)/[37%]",
+  "bg-ink/(--x,37%)",
+  "w-(--container-dialog)",
+  "font-(family-name:--x)",
+  "-mt-(--x)",
+  "!p-(--x)",
+])("%s fails, alone and after a variant, naming the file and the line", (name) => {
+  for (const file of ["src/app/deep/Thing.tsx", "src/routes/thing.tsx"]) {
+    for (const shown of [name, `hover:${name}`, `data-[open=true]:hover:${name}`]) {
+      write(file, `// A first line.\n<p className="mt-2 ${shown} flex" />\n`);
+      const { status, output } = check(project);
+      expect(output).toContain(`${file}:2: ${shown} is a raw value`);
+      expect(status).toBe(1);
+    }
+    rmSync(join(project, file));
+  }
+});
+
+test.each([
+  "min-(--x,901px):p-4",
+  "@(--x,901px):p-4",
+  "@max-(--x):p-4",
+  "not-data-(--x):p-4",
+  "group-data-[a=b]/(--x):p-4",
+])("%s fails, its variant holds a value in round brackets", (name) => {
+  write("src/app/Thing.tsx", `<p className="${name}" />\n`);
+  expect(check(project).output).toContain(`src/app/Thing.tsx:1: ${name} is a raw value`);
+});
+
+test.each([
   ["a token", '<p className="bg-panel p-4 -mt-1 bg-ink/40" />'],
   ["a variant with a selector", '<p className="data-[open=true]:p-4 [&>svg]:mt-1" />'],
   ["a character written by its number", "<p>It&#8217;s</p>"],
@@ -90,6 +124,12 @@ test.each([
   ["an issue number in a comment", "  // See #123."],
   ["an index signature", "type Names = { [key: string]: string };"],
   ["a list index", "const last = runs[runs.length - 1];"],
+  ["a function call", "const next = follow(--left, run.stage);"],
+  ["a sum in round brackets", "const left = total - (--count);"],
+  ["a token in a style", '<p style={{ width: "var(--container-dialog)" }} />'],
+  ["a regular expression with a group", "const id = /^run-(\\d+)$/;"],
+  ["an option in round brackets", "const flag = /^(--[a-z]+)$/;"],
+  ["a variant with a selector in round brackets", '<p className="[&:not(:first-child)]:mt-1" />'],
 ])("%s passes", (_, line) => {
   write("src/app/Thing.tsx", `${line}\n`);
   expect(check(project)).toEqual({ status: 0, output: "" });

@@ -14,11 +14,12 @@ const COMMENT_LINE = /^\s*\/\//;
 
 // What may stand right before a class for Tailwind to see it, `}` of a template expression included.
 const CLASS_START = /(?<=^|[\s"'`.>}])[^\s"'`.>}]/g;
-// `p-[13px]`, `bg-ink/[37%]` and `[color:red]`.
-const ARBITRARY = /^!?(?:-?[a-z@][\w./-]*[-/]\[|\[(?:--[\w-]+|[a-z-]+):(?!$))/;
+// `p-[13px]`, `bg-ink/[37%]`, `[color:red]`, `p-(--x,13px)`, `text-(length:--x)` and `bg-ink/(--x)`.
+const ARBITRARY = /^!?(?:-?[a-z@][\w./-]*[-/](?:\[|\((?:[^:]*:)?--)|\[(?:--[\w-]+|[a-z-]+):(?!$))/;
 // A variant may hold a selector, but not a size of its own: `min-[901px]:`, `[@media(width>1in)]:`.
+// Nor a value in round brackets, which is no selector: `min-(--x,901px):`.
 const RAW_VARIANT =
-  /(?:^|[@-])(?:min|max)-\[|^@\[|\[@.*\d(?:[a-z]|%)|\[.*\d(?:px|r?em|ch|[sdl]?v[wh]|%)/;
+  /(?:^|[@-])(?:min|max)-\[|^@\[|\[@.*\d(?:[a-z]|%)|\[.*\d(?:px|r?em|ch|[sdl]?v[wh]|%)|(?:^[^[]*[-@/]|\]\/)\(--/;
 
 /**
  * Where the variant or utility that starts at `start` ends: at a `:`, a quote or a closing bracket
