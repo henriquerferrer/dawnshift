@@ -23,7 +23,7 @@ backlog.prefix:   F                        # one or more comma-separated prefixe
 audit.lenses:     default
 audit.baseline:   []
 review.dimensions: security, ui, migration
-review.focus:     containment (an agent never holds a key that can push or merge, and never writes outside its worktree); every /api route is behind requireDevice; run state changes only through the loop, and survives a restart; merges only through the copied sweap driver
+review.focus:     containment (agents run only in the F1.25 container, with no login of any kind in it, and write only to the folders it mounts for them; nothing outside a container runs git in, or opens files in, an agent's clone); once F1.4 has landed, every page, server route and server function is behind requireDevice, except /pair, pair and /api/health, and except in the demo (F1.24), which only a database in demo mode can switch on; the app (src/app, src/routes, src/start.ts) never imports src/runner and never runs git or gh; run state changes only through the loop, and survives a restart; merges only through the copied sweap driver
 ui.contract:      docs/ui/surface-contract.md
 notify:           push
 turns.default:    160
