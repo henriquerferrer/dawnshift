@@ -37,6 +37,7 @@ Inter, hairline borders, and one colour per stage as the only hue.
 | Area | Route | Structure |
 |---|---|---|
 | Waiting | `/waiting` | single decision card above a list |
+| Runs | `/runs` | sends you on to the open or latest run, else an empty state |
 | Run | `/runs/:id` | vertical activity timeline with a status header |
 | Project | `/projects/:id` | grouped list with one action per row |
 | Pair | `/pair` | single-field form |

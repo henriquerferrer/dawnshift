@@ -105,20 +105,23 @@ and allows five more. Stop works in every open status.
   docs say the built-in shell sandbox "isn't a security boundary" and is not enough
   for unattended runs. What an agent must not reach is not there: the owner's home,
   the keychain, other projects, the Mac's ports, and every address not allowed.
-- Agents never hold a credential that can push or merge. Dawnshift does both.
+- Agents hold no login at all. Dawnshift pushes and merges, and a go-between outside
+  the container adds the Claude login to their requests.
 - A question never holds a process open: the session is saved, the process
   exits, and the answer resumes it (Claude Agent SDK, `defer`).
 
 ## Assumptions to check while building
 
-- The owner's Claude plan (Max) works for Agent SDK runs with a token from
-  `claude setup-token`, which the docs describe for scripts. F1.8 tries it first,
-  with the token from F1.26.
-- Accepted risk: that token is in the agent's container, because Claude Code needs
-  it. It can only ask Claude questions, not push or merge; the network rules and
-  the search before every push (F1.13) keep it from getting out; and the owner can
-  revoke it.
-- Docker runs on the Mac mini. Tried on 2026-12-27 with Docker Desktop 29.1.2 on a
+- The owner's Claude plan works for Agent SDK runs. Tried on 2026-12-27 with Claude
+  Code itself (`claude -p`), not yet with the SDK: a made-up login, with
+  `ANTHROPIC_BASE_URL` pointing at a small go-between that swapped in the real
+  `claude setup-token` token, got an answer. The same made-up login sent straight to
+  Claude got 401. F1.8 tries the SDK first.
+- What an agent tricked by hostile text could still do: use up the plan until the
+  run is stopped, and send out what is in its container through an allowed site.
+  That is Caduceus's code, which is public, and the run's own files. No login is in
+  there, so none can leak.
+- Docker runs on the Mac mini. Tried on 2026-12-27 with Docker Desktop 4.54.0 (Engine 29.1.2) on a
   Mac: a container on an internal network, read-only, without capabilities, could not
   see `/Users`, a port on the Mac, or the internet; an ordinary one reached the port.
 - `defer` needs `@anthropic-ai/claude-agent-sdk` 0.3.339 or newer. Read the current SDK
