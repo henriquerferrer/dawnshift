@@ -22,8 +22,14 @@ const AFFECTED: Record<Topic, readonly Screen[]> = {
 
 const PAUSE = 2000;
 
-/** Keeps what the page shows up to date with the app's signals. Returns a way to stop. */
-export function followChanges(client: QueryClient): () => void {
+/**
+ * Keeps what the page shows up to date with the app's signals. `onConnection` hears `false` when
+ * the connection is lost and `true` when it is there. Returns a way to stop.
+ */
+export function followChanges(
+  client: QueryClient,
+  onConnection: (connected: boolean) => void = () => {},
+): () => void {
   let source: EventSource;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
@@ -31,7 +37,10 @@ export function followChanges(client: QueryClient): () => void {
     source = new EventSource("/api/events");
     // Whatever changed before the stream opened was signalled to nobody here. A read from before a
     // lost connection may never end, so this starts it over.
-    source.onopen = () => refresh(client, {}, { cancelRefetch: true });
+    source.onopen = () => {
+      onConnection(true);
+      refresh(client, {}, { cancelRefetch: true });
+    };
     source.onmessage = ({ data }) => {
       const { topic } = JSON.parse(data) as { topic: Topic };
       // An app that was updated while this page stayed open may know topics this page does not.
@@ -40,6 +49,7 @@ export function followChanges(client: QueryClient): () => void {
       for (const screen of screens) refresh(client, { queryKey: [screen] });
     };
     source.onerror = () => {
+      onConnection(false);
       // The browser tries again by itself after a lost connection, but not after a reply such as 502.
       if (source.readyState === EventSource.CLOSED) retry = setTimeout(open, PAUSE);
     };

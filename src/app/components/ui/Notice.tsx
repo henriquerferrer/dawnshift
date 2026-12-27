@@ -10,6 +10,7 @@ const KINDS = {
 
 type Props = {
   kind?: keyof typeof KINDS;
+  /** Without words it takes no room. */
   children: ReactNode;
   /** A `Button`, such as Undo or Retry. */
   action?: ReactNode;
@@ -21,11 +22,10 @@ type Props = {
  */
 export function Notice({ kind = "information", children, action }: Props) {
   const { colours, icon } = KINDS[kind];
+  const look = `flex flex-wrap items-center gap-3 rounded-control px-4 py-3 text-control ${colours}`;
   return (
-    <div
-      className={`flex flex-wrap items-center gap-3 rounded-control px-4 py-3 text-control ${colours}`}
-    >
-      <Icon strokes={icon} />
+    <div className={children ? look : ""}>
+      {children && <Icon strokes={icon} />}
       <div role="status" className="min-w-0 flex-1 wrap-anywhere">
         {children}
       </div>

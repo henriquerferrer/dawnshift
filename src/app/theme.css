@@ -62,6 +62,11 @@
   /* Heights of what can be pressed: the main action, and any other. */
   --spacing-control-main: 52px;
   --spacing-control: 48px;
+  /* The navigation: the height of the bar below 900px, the width of the sidebar from there on. */
+  --spacing-bar: 68px;
+  --spacing-sidebar: 220px;
+  /* Room for the shell's notice where it sticks to the top: its longest words, with Retry, at 320px. */
+  --spacing-notice: 7.5rem;
 
   /* The reading column, and a dialog. */
   --container-column: 40rem;
@@ -84,6 +89,12 @@
 @layer base {
   :root {
     color-scheme: light;
+    /* A control reached with Tab is scrolled clear of the notice and of the bar, its outline too. */
+    scroll-padding-top: var(--spacing-notice);
+
+    @variant max-wide {
+      scroll-padding-bottom: calc(var(--spacing-bar) + 2 * var(--spacing));
+    }
   }
 
   body {

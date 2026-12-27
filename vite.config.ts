@@ -17,7 +17,9 @@ export default defineConfig(({ command }) => {
     plugins: [
       tanstackStart({
         // TypeScript's NodeNext wants extensions in the generated route tree too.
-        router: { addExtensions: true },
+        // All screens come with the first page: one that has yet to be fetched cannot open while the
+        // connection is lost, and the router then loads a new page, which fails too.
+        router: { addExtensions: true, codeSplittingOptions: { defaultBehavior: [] } },
         // `files` replaces Start's own list, so its `*.server.*` rule is repeated here.
         importProtection: { client: { files: ["**/*.server.*", "**/src/core/db/**"] } },
       }),

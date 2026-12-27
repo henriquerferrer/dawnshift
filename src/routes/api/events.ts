@@ -3,6 +3,7 @@ import { appDb } from "../../app/db.server.ts";
 import { eventStream } from "../../app/event-stream.server.ts";
 
 export const Route = createFileRoute("/api/events")({
+  staticData: { kind: "api" },
   server: {
     handlers: {
       GET: () =>

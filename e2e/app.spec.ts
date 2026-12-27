@@ -104,7 +104,7 @@ for (const name of [
   });
 }
 
-test("the page shows the name with a clean console and no request to another host", async ({
+test("the first page shows the name with a clean console and no request to another host", async ({
   app,
   page,
 }) => {
@@ -121,11 +121,11 @@ test("the page shows the name with a clean console and no request to another hos
   });
 
   const response = await page.goto(app.url);
-  expect(await response?.text()).toContain("Dawnshift</h1>");
+  expect(await response?.text()).toContain("Waiting</h1>");
   await page.waitForLoadState("networkidle");
 
-  await expect(page).toHaveTitle("Dawnshift");
-  await expect(page.getByRole("heading", { level: 1, name: "Dawnshift" })).toBeVisible();
+  await expect(page).toHaveTitle("Waiting · Dawnshift");
+  await expect(page.getByText("Dawnshift", { exact: true })).toBeVisible();
   // React has taken over the page, so a hydration problem would have been reported by now.
   expect(
     await page.evaluate(() => Object.keys(document).some((key) => key.startsWith("__react"))),
