@@ -35,4 +35,4 @@ Times are epoch milliseconds.
 | the heartbeat's 30 seconds | `src/core/runner-status.test.ts` |
 | keep-alive, the check on the runner, cleaning up | `src/app/event-stream.server.test.ts` |
 | which screens a topic affects, reconnecting | `src/app/live.test.ts` |
-| `just dev` starts and ends both programs | `test/dev.test.ts` |
+| `just dev` starts and ends both programs | `test/dev-server.test.ts` |
