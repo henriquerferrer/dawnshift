@@ -43,6 +43,30 @@ test.each([
   ["an arbitrary opacity", '<p className="bg-ink/[37%]" />', "bg-ink/[37%]"],
   ["an arbitrary property", '<p className="[color:red]" />', "[color:red]"],
   ["an arbitrary breakpoint", '<p className="min-[901px]:p-4" />', "min-[901px]:p-4"],
+  ["a breakpoint in points", '<p className="min-[600pt]:p-4" />', "min-[600pt]:p-4"],
+  ["a breakpoint in a media query", '<p className="[@media(width>1in)]:p-4" />', "1in"],
+  [
+    "one behind a variant with nested brackets",
+    '<p className="[&>[role=checkbox]]:translate-y-[2px]" />',
+    "[&>[role=checkbox]]:translate-y-[2px]",
+  ],
+  [
+    "one behind two variants, the second nested",
+    '<p className="hover:[&_[data-x]]:mt-[19px]" />',
+    "hover:[&_[data-x]]:mt-[19px]",
+  ],
+  ["one behind deeper brackets", '<p className="[&:not([a=[b]])]:p-[1px]" />', "p-[1px]"],
+  ["one behind a variant with quotes", `<p className="data-[x='y']:p-[13px]" />`, "p-[13px]"],
+  ["one behind a quoted bracket", `<p className="data-[x=']']:p-[13px]" />`, "p-[13px]"],
+  [
+    "one right after an expression",
+    `const box = \`\${on ? "bg-panel " : ""}p-[13px]\`;`,
+    " p-[13px] is",
+  ],
+  ["a colour right after an expression", `const box = \`\${on}text-[red]\`;`, " text-[red] is"],
+  ["a property with a digit in its name", '<p className="[--gap2:3px]" />', "[--gap2:3px]"],
+  ["a property with a capital in its name", '<p className="[--Gap:3px]" />', "[--Gap:3px]"],
+  ["a colour next to a link", '<a href="#add" style={{ color: "#add" }} />', "#add"],
 ])("%s fails, naming the file and the line", (_, line, value) => {
   for (const file of ["src/app/deep/Thing.tsx", "src/routes/thing.tsx"]) {
     write(file, `// A first line.\n${line}\n`);
@@ -60,6 +84,11 @@ test.each([
   ["a character written by its number", "<p>It&#8217;s</p>"],
   ["a link to a part of a page", '<a href="/runs#add">Add</a>'],
   ["a regular expression", "const id = /^run-[0-9]+$/;"],
+  ["a link to a part of the same page", '<a href="#add">Add</a>'],
+  ["the same link in an expression", '<a href={"#face"}>Face</a>'],
+  ["a reference inside an SVG", '<path fill="url(#abc)" />'],
+  ["an issue number in a comment", "  // See #123."],
+  ["an index signature", "type Names = { [key: string]: string };"],
   ["a list index", "const last = runs[runs.length - 1];"],
 ])("%s passes", (_, line) => {
   write("src/app/Thing.tsx", `${line}\n`);

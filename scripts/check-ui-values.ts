@@ -6,22 +6,67 @@ import { join } from "node:path";
 const THEME = "src/app/theme.css";
 const FILES = /\.(css|html|svg|[cm]?[jt]sx?)$/;
 
+// Not the `#add` of a link to a part of a page, nor the `url(#id)` of an SVG.
 const COLOUR =
-  /(?<![\w&/])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/gi;
+  /(?<![\w&/]|href\s*[=:]\s*\{?\s*["'`]|url\(["']?)#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/gi;
+// Never drawn, and `#123` there is an issue. Classes still count: Tailwind reads comments too.
+const COMMENT_LINE = /^\s*\/\//;
 
-// What may stand before a utility: `hover:`, `data-[open=true]:`, `[&>svg]:`, `group-hover/row:`.
-const VARIANTS = /^(?:(?:[\w@*/.-]|\[[^\]]*\])+:)+/;
-// `p-[13px]`, `bg-ink/[37%]` and `[color:red]`. The closing bracket is not needed: a quote inside
-// the value has already cut the class in two.
-const ARBITRARY = /^!?(?:-?[a-z][\w./-]*[-/]\[|\[[a-z-]+:)/;
-// A variant may hold a selector, but not a size of its own: `min-[901px]:`.
-const RAW_VARIANT = /\[[^\]]*\d(?:px|r?em|ch|[sdl]?v[wh]|%)[^\]]*\](?:\/[\w-]+)?:/;
+// What may stand right before a class for Tailwind to see it, `}` of a template expression included.
+const CLASS_START = /(?<=^|[\s"'`.>}])[^\s"'`.>}]/g;
+// `p-[13px]`, `bg-ink/[37%]` and `[color:red]`.
+const ARBITRARY = /^!?(?:-?[a-z@][\w./-]*[-/]\[|\[(?:--[\w-]+|[a-z-]+):(?!$))/;
+// A variant may hold a selector, but not a size of its own: `min-[901px]:`, `[@media(width>1in)]:`.
+const RAW_VARIANT =
+  /(?:^|[@-])(?:min|max)-\[|^@\[|\[@.*\d(?:[a-z]|%)|\[.*\d(?:px|r?em|ch|[sdl]?v[wh]|%)/;
+
+/**
+ * Where the variant or utility that starts at `start` ends: at a `:`, a quote or a closing bracket
+ * that is not inside brackets of its own, or at a space.
+ */
+function partEnd(line: string, start: number): number {
+  let depth = 0;
+  let quote = "";
+  for (let at = start; at < line.length; at++) {
+    const character = line.charAt(at);
+    if (/\s/.test(character)) return at;
+    if (character === "\\") at++;
+    else if (quote) quote = character === quote ? "" : quote;
+    else if (/["'`]/.test(character)) {
+      if (depth === 0) return at;
+      quote = character;
+    } else if (/[[({]/.test(character)) depth++;
+    else if (depth === 0 && /[\])}:]/.test(character)) return at;
+    else if (/[\])}]/.test(character)) depth--;
+  }
+  return line.length;
+}
+
+/** The class that starts at `start`, if it holds an arbitrary value. */
+function arbitraryClass(line: string, start: number): string | undefined {
+  let from = start;
+  let end = partEnd(line, from);
+  let raw = false;
+  // `hover:`, `data-[open=true]:`, `[&>svg]:` and `group-hover/row:` stand before the utility.
+  while (line[end] === ":") {
+    raw ||= RAW_VARIANT.test(line.slice(from, end));
+    from = end + 1;
+    end = partEnd(line, from);
+  }
+  raw ||= ARBITRARY.test(line.slice(from, end));
+  return raw ? line.slice(start, end) : undefined;
+}
 
 function rawValues(line: string): string[] {
-  const classes = line
-    .split(/[\s"'`]+/)
-    .filter((word) => ARBITRARY.test(word.replace(VARIANTS, "")) || RAW_VARIANT.test(word));
-  const colours = [...line.matchAll(COLOUR)].map(([colour]) => colour);
+  const classes: string[] = [];
+  let checked = 0;
+  for (const { index } of line.matchAll(CLASS_START)) {
+    const name = index < checked ? undefined : arbitraryClass(line, index);
+    if (name === undefined) continue;
+    classes.push(name);
+    checked = index + name.length;
+  }
+  const colours = COMMENT_LINE.test(line) ? [] : [...line.matchAll(COLOUR)].map(([c]) => c);
   return [
     ...classes,
     ...colours.filter((colour) => !classes.some((name) => name.includes(colour))),

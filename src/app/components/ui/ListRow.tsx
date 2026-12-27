@@ -9,12 +9,20 @@ type Props = {
   icon?: ReactNode;
   /** What stands at the end: a `Tag`, or a time. */
   end?: ReactNode;
-  /** Where the row leads. */
-  href?: string;
-  onClick?: MouseEventHandler<HTMLElement>;
-  /** For a row that opens in place: whether it is open. */
-  expanded?: boolean;
-};
+} & (
+  | {
+      /** Where the row leads. */
+      href?: string;
+      onClick?: MouseEventHandler<HTMLElement>;
+      expanded?: never;
+    }
+  | {
+      href?: never;
+      onClick: MouseEventHandler<HTMLElement>;
+      /** For a row that opens in place, which has to be a button: whether it is open. */
+      expanded: boolean;
+    }
+);
 
 /** One row of a `<ul>`. It is a link with `href`, a button with only `onClick`, else plain. */
 export function ListRow({ title, detail, icon, end, href, onClick, expanded }: Props) {

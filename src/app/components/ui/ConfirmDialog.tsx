@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import { type KeyboardEvent, useId, useRef } from "react";
 import { Button } from "./Button.tsx";
 
 type Props = {
@@ -6,8 +6,8 @@ type Props = {
   opener: string;
   /** The question. */
   title: string;
-  /** What happens on confirming. */
-  children: ReactNode;
+  /** What happens on confirming. Words only: Tab goes between the two buttons and nowhere else. */
+  children: string;
   /** The words on the button that confirms: the action itself, not "OK". */
   confirm: string;
   onConfirm: () => void;

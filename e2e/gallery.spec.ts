@@ -194,3 +194,16 @@ test("a refused field says why, next to the field and to a screen reader", async
   await expect(field).toHaveAccessibleDescription(/That code has been used/);
   await expect(field).toHaveValue("K7QP-22MX");
 });
+
+test("a notice is a status message, and its action is not part of it", async ({
+  page,
+  gallery,
+}) => {
+  await openGallery(page, gallery);
+  const messages = page.getByRole("region", { name: "Notice", exact: true }).getByRole("status");
+  await expect(messages).toHaveText([
+    "Reconnecting. This is what was here before.",
+    "Yes, edit the test. Continuing in a few seconds.",
+    "The runs could not be read.",
+  ]);
+});

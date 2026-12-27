@@ -15,6 +15,10 @@ type Props = {
   action?: ReactNode;
 };
 
+/**
+ * Its words are a status message, so a screen reader can say them when they arrive or change. To be
+ * sure that a change is heard, keep the notice on the page and change its words.
+ */
 export function Notice({ kind = "information", children, action }: Props) {
   const { colours, icon } = KINDS[kind];
   return (
@@ -22,7 +26,9 @@ export function Notice({ kind = "information", children, action }: Props) {
       className={`flex flex-wrap items-center gap-3 rounded-control px-4 py-3 text-control ${colours}`}
     >
       <Icon strokes={icon} />
-      <div className="min-w-0 flex-1 wrap-anywhere">{children}</div>
+      <div role="status" className="min-w-0 flex-1 wrap-anywhere">
+        {children}
+      </div>
       {action}
     </div>
   );
