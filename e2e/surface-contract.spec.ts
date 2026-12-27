@@ -309,6 +309,58 @@ harnessTest("a page without navigation passes when it says so", async ({ harness
   await expect(checkLayout(page, "waiting")).rejects.toThrow("navigation");
 });
 
+/** The outline of a focused control, and its distance from it. */
+const OUTLINE = 4;
+
+/** How much of the focused control, with its outline, lies under the navigation or the shell's notice, in px. */
+const coveredFocus = (page: Page) =>
+  page.evaluate((outline) => {
+    const box = document.activeElement?.getBoundingClientRect();
+    if (!box) throw new Error("nothing has the focus");
+    const [top, bottom] = [box.top - outline, box.bottom + outline];
+    const covers = document.querySelectorAll("nav, main > .sticky");
+    return Math.max(
+      ...[...covers].map((element) => {
+        const cover = element.getBoundingClientRect();
+        const beside = Math.min(box.right, cover.right) <= Math.max(box.left, cover.left);
+        if (beside) return 0;
+        return Math.min(bottom, cover.bottom) - Math.max(top, cover.top);
+      }),
+      0,
+    );
+  }, OUTLINE);
+
+for (const width of [360, 1280]) {
+  for (const trouble of ["none", "reconnecting", "silent", "unread"]) {
+    harnessTest(
+      `Tab never leaves a control under the bar or the notice, ${width}px, ${trouble}`,
+      async ({ harness, page }) => {
+        await answer(page, ["Run 12"]);
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(`${urlOf(harness)}/long?trouble=${trouble}`);
+        const rows = page.getByRole("button", { name: /^Row/ });
+        await expect(rows).toHaveCount(40);
+        const covered: string[] = [];
+        for (const key of ["Tab", "Shift+Tab"]) {
+          const names = await rows.allInnerTexts();
+          if (key === "Shift+Tab") names.reverse();
+          await rows
+            .filter({ hasText: names[0] as string })
+            .first()
+            .focus();
+          for (const name of names.slice(1)) {
+            await page.keyboard.press(key);
+            await expect(page.locator(":focus")).toHaveText(name);
+            const by = await coveredFocus(page);
+            if (by > 0) covered.push(`${key} to ${name}: ${by}px`);
+          }
+        }
+        expect(covered).toEqual([]);
+      },
+    );
+  }
+}
+
 for (const [path, problem] of [
   ["two-headings", "h1"],
   ["two-mains", "main"],

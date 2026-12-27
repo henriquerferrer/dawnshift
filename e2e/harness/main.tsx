@@ -1,5 +1,5 @@
 // Pages for the tests of the contract check, with the app's own shell and screen states. The ones up
-// to `/no-navigation` keep the rules; those after it break the one they are named after.
+// to `/long` keep the rules; those after it break the one they are named after.
 import {
   createRootRoute,
   createRoute,
@@ -16,10 +16,17 @@ import { Retry, SCREEN_STATES, ScreenFailed } from "../../src/app/components/scr
 import { Button } from "../../src/app/components/ui/Button.tsx";
 import { EmptyState } from "../../src/app/components/ui/EmptyState.tsx";
 
+/** The notice of the shell, by the address: `?trouble=reconnecting`, `silent` or `unread`. */
+const trouble = new URLSearchParams(location.search).get("trouble");
+
 const root = createRootRoute({
   staticData: { kind: "page", title: "Page not found" },
   component: () => (
-    <AppShell reconnecting={false} runnerSilent={false}>
+    <AppShell
+      reconnecting={trouble === "reconnecting"}
+      runnerSilent={trouble === "silent"}
+      onReadRunner={trouble === "unread" ? () => {} : undefined}
+    >
       <Outlet />
     </AppShell>
   ),
@@ -86,6 +93,13 @@ const AROUND_A_BUTTON = (
   </>
 );
 
+/** Longer than the window, with controls less high than the bar at the bottom. */
+const LONG_LIST = Array.from({ length: 40 }, (_, at) => `Row ${at + 1}`).map((name) => (
+  <p key={name}>
+    <Button>{name}</Button>
+  </p>
+));
+
 const routeTree = root.addChildren([
   page("/start", {}),
   page("/empty-start", { ready: () => <EmptyState>Nothing here yet.</EmptyState> }),
@@ -94,6 +108,7 @@ const routeTree = root.addChildren([
     empty: () => <EmptyState action={<Button>Start a run</Button>}>No runs yet.</EmptyState>,
   }),
   page("/no-navigation", { nav: "none" }),
+  page("/long", { beside: () => LONG_LIST }),
 
   page("/two-headings", { beside: () => <h1>Another</h1> }),
   page("/two-mains", { beside: () => <main>Another</main> }),
