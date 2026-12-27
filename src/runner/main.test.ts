@@ -63,6 +63,20 @@ test("answers each command with a result or a reason", async () => {
   }
 }, 60_000);
 
+test("refuses a command whose result cannot be saved as JSON, and goes on", async () => {
+  start();
+  for (const kind of ["circular", "bigint", "function"]) {
+    expect(await answer(sendCommand(db, kind)), kind).toEqual({
+      ok: false,
+      reason: `${kind} was carried out, but its result cannot be saved as JSON`,
+    });
+  }
+  expect(await answer(sendCommand(db, "echo", "still here"))).toEqual({
+    ok: true,
+    result: "still here",
+  });
+}, 60_000);
+
 test("one command that takes long does not hold up the next", async () => {
   const runner = start();
   const said = once(runner, "message");

@@ -11,7 +11,10 @@ import { version } from "./version.ts";
 const BEAT_EVERY = 5000;
 const LOOK_EVERY = 500;
 
-/** What to do for each kind of command. The result is saved as JSON; a throw refuses the command. */
+/**
+ * What to do for each kind of command. The result is saved as JSON. A throw refuses the command, and
+ * so does a result that JSON cannot hold.
+ */
 export type Handlers = Readonly<Record<string, (payload: unknown) => unknown>>;
 
 export function startRunner(dir: string, handlers: Handlers): void {
@@ -35,12 +38,21 @@ async function carryOut(db: Db, { id, kind, payload }: Command, handlers: Handle
   try {
     const handler = Object.hasOwn(handlers, kind) ? handlers[kind] : undefined;
     if (!handler) throw new Error(`the runner does not know the command ${kind}`);
-    const result = (await handler(payload)) ?? null;
-    answer = { ok: true, result: result as (CommandAnswer & { ok: true })["result"] };
+    answer = { ok: true, result: asJson(kind, await handler(payload)) };
   } catch (error) {
     answer = { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
   answerCommand(db, id, answer);
+}
+
+/** The result as it will be read back. Throws when JSON has no form for it. */
+function asJson(kind: string, result: unknown): (CommandAnswer & { ok: true })["result"] {
+  try {
+    // `JSON.stringify` returns undefined for a function, which `JSON.parse` then refuses.
+    return JSON.parse(JSON.stringify(result ?? null));
+  } catch (cause) {
+    throw new Error(`${kind} was carried out, but its result cannot be saved as JSON`, { cause });
+  }
 }
 
 /**

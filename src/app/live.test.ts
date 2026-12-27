@@ -197,11 +197,16 @@ test("a read that a lost connection left hanging is started over when the stream
   await vi.advanceTimersByTimeAsync(0);
   connected = false;
   source().signal("run");
+  source().signal("run");
   source().fail(0);
   await vi.advanceTimersByTimeAsync(1000);
   connected = true;
-  const now = Date.now();
   source().open();
   await vi.advanceTimersByTimeAsync(0);
-  expect(observer.getCurrentResult().data).toBe(now);
+  expect(observer.getCurrentResult().data).toBe(Date.now());
+  // Signals work as before.
+  await vi.advanceTimersByTimeAsync(1000);
+  source().signal("run");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observer.getCurrentResult().data).toBe(Date.now());
 });

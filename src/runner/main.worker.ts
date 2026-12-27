@@ -12,6 +12,13 @@ startRunner(process.argv[2] as string, {
   },
   echo: (payload) => payload,
   nothing: () => undefined,
+  circular: () => {
+    const result: Record<string, unknown> = {};
+    result.self = result;
+    return result;
+  },
+  bigint: () => 1n,
+  function: () => () => {},
   fail: async () => {
     throw new Error("it did not work");
   },
