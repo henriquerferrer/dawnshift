@@ -1,0 +1,129 @@
+// The one place that runs programs in Dawnshift's own clone of a project.
+import { execFile } from "node:child_process";
+import { existsSync, globSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Project } from "./project.ts";
+
+const TIME_LIMIT = 5 * 60_000;
+
+/** Settings that hold for every git in the clone, whatever its own settings say. */
+const SETTINGS = {
+  "core.symlinks": "false",
+  "core.hooksPath": "/dev/null",
+  "core.fsmonitor": "false",
+  // Tidying up in the background would outlast the turn.
+  "gc.autoDetach": "false",
+  "maintenance.autoDetach": "false",
+};
+
+/**
+ * What a program in the clone gets to know. The runner's own environment holds logins, and
+ * without HOME and the two files git finds no settings outside the clone.
+ */
+export function environment({ checkout }: Project): Record<string, string> {
+  const settings = Object.entries(SETTINGS).flatMap(([key, value], index) => [
+    [`GIT_CONFIG_KEY_${index}`, key],
+    [`GIT_CONFIG_VALUE_${index}`, value],
+  ]);
+  return {
+    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    LC_ALL: "C",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_CONFIG_COUNT: String(settings.length / 2),
+    ...Object.fromEntries(settings),
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    // With a damaged clone, git would otherwise look for a repository in the folders around it.
+    GIT_CEILING_DIRECTORIES: dirname(checkout),
+  };
+}
+
+type Ended = { status: number; stdout: string; stderr: string };
+
+/** Runs a program in the clone. Rejects when it cannot start or does not end by itself. */
+export function runIn(
+  project: Project,
+  program: string,
+  args: string[],
+  extra: Record<string, string> = {},
+): Promise<Ended> {
+  return new Promise((done, fail) => {
+    const options = {
+      cwd: project.checkout,
+      env: { ...environment(project), ...extra },
+      timeout: TIME_LIMIT,
+      maxBuffer: 64 * 1024 * 1024,
+    };
+    execFile(program, args, options, (error, stdout, stderr) => {
+      if (!error) done({ status: 0, stdout, stderr });
+      else if (typeof error.code === "number") done({ status: error.code, stdout, stderr });
+      else if (error.killed) fail(new Error(`${program} took too long`, { cause: error }));
+      else fail(error);
+    });
+  });
+}
+
+/** Runs git in the clone and returns what it prints. Belongs in a turn. */
+export async function git(project: Project, ...args: string[]): Promise<string> {
+  const { status, stdout, stderr } = await runIn(project, "git", args);
+  if (status === 0) return stdout;
+  // A time in the message would make each failure look like a new one.
+  const message = stderr.trim().replace(/ after \d+ ms/g, "");
+  throw new Error(`git ${args[0]}: ${message || `ended with ${status}`}`);
+}
+
+let lastTurn: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs `fn` when nobody else uses a clone. Whatever runs git in one waits here. A turn inside
+ * another would wait for itself.
+ */
+export function inTurn<T>(fn: () => T | Promise<T>): Promise<T> {
+  const turn = lastTurn.then(fn);
+  lastTurn = turn.catch(() => {});
+  return turn;
+}
+
+/**
+ * Runs `fn` while the clone's folder holds exactly the project's default branch as it is now. The
+ * runs' branches and the merge driver's notes stay as they are.
+ */
+export function withFreshCheckout<T>(project: Project, fn: () => T | Promise<T>): Promise<T> {
+  return inTurn(async () => {
+    await freshen(project);
+    return fn();
+  });
+}
+
+async function freshen(project: Project): Promise<void> {
+  const { checkout, repo, defaultBranch } = project;
+  const own = join(checkout, ".git");
+  mkdirSync(checkout, { recursive: true });
+  if (!existsSync(own) && readdirSync(checkout).length > 0) {
+    throw new Error(`${checkout} is not a clone, and it is not empty`);
+  }
+  // Left by a git that was killed. No branch can have a name that ends this way.
+  for (const lock of globSync(["*.lock", "refs/**/*.lock"], { cwd: own })) rmSync(join(own, lock));
+
+  // Without its index git takes no file for unchanged: further down it removes the files and
+  // writes them anew. A damaged one would already stop the fetch.
+  rmSync(join(own, "index"), { force: true });
+
+  // Harmless when done already, so a first time that was cut short needs no care.
+  await git(project, "init", "--quiet", "--template=");
+  await git(project, "config", "remote.origin.url", repo);
+  const remote = `refs/remotes/origin/${defaultBranch}`;
+  await git(
+    project,
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "origin",
+    `+refs/heads/${defaultBranch}:${remote}`,
+  );
+
+  await git(project, "clean", "--quiet", "-ffdx", "--exclude=/.claude/sweap-merge/");
+  await git(project, "checkout", "--quiet", "--force", "-B", defaultBranch, remote);
+}

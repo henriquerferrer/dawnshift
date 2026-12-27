@@ -1,0 +1,274 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Feature } from "../../core/contract.ts";
+import { environment } from "./checkout.ts";
+import { listFeatures } from "./features.ts";
+import { auditRecord, Fixture, gitIn, item, put } from "./fixture.ts";
+
+// Sweap's scripts start many small programs, which takes a while on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
+
+let fixture: Fixture;
+
+beforeEach(() => {
+  fixture = new Fixture();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fixture.remove();
+});
+
+/** What the list says of each feature, in its order. */
+async function list(): Promise<[string, Feature["group"], string | null][]> {
+  const features = await listFeatures(fixture.project);
+  return features.map(({ id, group, reason }) => [id, group, reason]);
+}
+
+test("gives each feature its title and its whole file", async () => {
+  const file = item("F1.1", { title: "Send a message" });
+  fixture.commit(file);
+  expect(await listFeatures(fixture.project)).toEqual([
+    {
+      id: "F1.1",
+      title: "Send a message",
+      group: "ready",
+      reason: null,
+      body: file["roadmap/F1.1.md"],
+    },
+  ]);
+});
+
+test("says why a feature is not ready", async () => {
+  fixture.commit({
+    ...item("F1.1", { status: "done" }),
+    ...item("F1.2", { depends_on: "[F1.1]" }),
+    ...item("F1.3", { depends_on: "[F1.1, F1.2, F1.4]" }),
+    ...item("F1.4", { status: "blocked", blocked: '"Blue: or green?"' }),
+    ...item("F1.5", { status: "attended", handoff: "Buy the domain" }),
+    ...item("F1.6", { status: "deferred", premise: "until someone asks" }),
+    ...item("F1.7", { status: "dropped" }),
+    ...item("F2.1", { depends_on: "[F1]" }),
+    ...item("F2.2", { depends_on: "[F9]" }),
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "done", null],
+    ["F1.2", "ready", null],
+    ["F1.3", "not_ready", "waits for F1.2, F1.4"],
+    ["F1.4", "not_ready", "has an open question: Blue: or green?"],
+    ["F1.5", "not_ready", "is yours to do: Buy the domain"],
+    ["F1.6", "not_ready", "was put off: until someone asks"],
+    ["F1.7", "not_ready", "was dropped"],
+    ["F2.1", "not_ready", "waits for F1"],
+    ["F2.2", "not_ready", "waits for F9"],
+  ]);
+});
+
+test("sorts follow-ups first, then by number", async () => {
+  fixture.commit({
+    ...item("F1.10"),
+    ...item("F1.9"),
+    ...item("F2.1"),
+    ...item("F2.3", { followup_of: "F2" }),
+    ...item("DS.6"),
+    "roadmap/README.md": "not a feature",
+    "roadmap/archive/F1.1.md": "not a feature",
+  });
+  const order = (await list()).map(([id]) => id);
+  expect(order).toEqual(["F2.3", "DS.6", "F1.9", "F1.10", "F2.1"]);
+});
+
+test("a follow-up that is not done does not hold up what waits for its milestone", async () => {
+  const start = fixture.commit(item("F1.1"));
+  const end = fixture.commit(item("F1.1", { status: "done" }));
+  fixture.commit({
+    ...auditRecord("F1", start, end),
+    ...item("F1.2", { followup_of: "F1" }),
+    ...item("F2.1", { depends_on: "[F1]" }),
+  });
+  expect(await list()).toContainEqual(["F2.1", "ready", null]);
+});
+
+test("gives the lint's reason, and a malformed file does not hide the others", async () => {
+  fixture.commit({
+    ...item("F1.1"),
+    "roadmap/F1.2.md": "nothing here",
+    ...item("F1.3", { depends_on: "[F1.8]" }),
+    ...item("F1.4", { status: "finished" }),
+    "roadmap/F1.5.md": "---\nid: F1.5\ntitle: No spec\nstatus: todo\n---\n",
+    ...item("F1.7", { id: "F1.1", title: "A copy" }),
+    "roadmap/F1.9.md/file": "a folder with the name of a feature",
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "ready", null],
+    [
+      "F1.2",
+      "not_ready",
+      "missing frontmatter (file must start with a --- block); missing id:; missing status:",
+    ],
+    [
+      "F1.3",
+      "not_ready",
+      "depends_on F1.8: no item file roadmap/F1.8.md and no items under milestone F1.8",
+    ],
+    ["F1.4", "not_ready", "invalid status: finished (todo|attended|blocked|deferred|done|dropped)"],
+    ["F1.5", "not_ready", "missing/empty '## Spec' section; missing/empty '## Acceptance' section"],
+    ["F1.7", "not_ready", "id (F1.1) != filename (F1.7)"],
+  ]);
+});
+
+test("after a milestone with a valid audit record, the next one's first feature is ready", async () => {
+  const start = fixture.commit(item("F1.1"));
+  const end = fixture.commit(item("F1.1", { status: "done" }));
+  fixture.commit({
+    ...auditRecord("F1", start, end),
+    ...item("F2.1", { depends_on: "[F1]" }),
+    ...item("F2.2", { depends_on: "[F2.1]" }),
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "done", null],
+    ["F2.1", "ready", null],
+    ["F2.2", "not_ready", "waits for F2.1"],
+  ]);
+});
+
+test("with an audit missing or not valid, nothing is ready", async () => {
+  const features = { ...item("F2.1"), ...item("F2.2", { depends_on: "[F2.1]" }) };
+  const expected = [
+    ["F1.1", "done", null],
+    ["F2.1", "not_ready", "needs its milestone audit first"],
+    ["F2.2", "not_ready", "needs its milestone audit first"],
+  ];
+  const start = fixture.commit({ ...item("F1.1", { status: "done" }), ...features });
+  expect(await list()).toEqual(expected);
+  // The record is about a range that ended before the feature was done.
+  const before = gitIn(fixture.origin, "rev-parse", "HEAD~1");
+  fixture.commit(auditRecord("F1", before, before));
+  expect(await list()).toEqual(expected);
+  fixture.commit(auditRecord("F1", before, start));
+  expect(await list()).toContainEqual(["F2.1", "ready", null]);
+});
+
+test("with a hand-off that began as something else, nothing is ready and the reason names it", async () => {
+  fixture.commit({ ...item("F1.1"), ...item("F1.2") });
+  fixture.commit(item("F1.2", { status: "attended", handoff: "Finish it" }));
+  const all = await list();
+  expect(all.map(([id, group]) => [id, group])).toEqual([
+    ["F1.1", "not_ready"],
+    ["F1.2", "not_ready"],
+  ]);
+  for (const [, , reason] of all) {
+    expect(reason).toMatch(/^FAIL: hand-off F1\.2: status: attended was introduced by/);
+  }
+});
+
+test("reads the folder that the project names", async () => {
+  fixture.commit({
+    "CLAUDE.md": "backlog.dir:  docs/our plans   # one file each\r\nbacklog.dir: other/\n",
+    "docs/our plans/F1.1.md": item("F1.1", { status: "done" })["roadmap/F1.1.md"] as string,
+    "docs/our plans/F2.1.md": item("F2.1")["roadmap/F2.1.md"] as string,
+    ...item("F7.1"),
+  });
+  // The debt shows that the audit check read the same folder.
+  expect(await list()).toEqual([
+    ["F1.1", "done", null],
+    ["F2.1", "not_ready", "needs its milestone audit first"],
+  ]);
+});
+
+test.each(["../outside/", "/tmp/", "a/../../outside", ".."])(
+  "refuses the folder %s, which is not in the project",
+  async (folder) => {
+    put(fixture.root, { "data/checkouts/outside/F1.1.md": "secret" });
+    fixture.commit({ "CLAUDE.md": `backlog.dir: ${folder}\n` });
+    await expect(list()).rejects.toThrow(`backlog.dir is ${folder}, which is not in the project`);
+  },
+);
+
+test("says so when the project has no such folder", async () => {
+  await expect(list()).rejects.toThrow("the project has no folder roadmap/");
+});
+
+test("does not follow a link that takes the place of a feature", async () => {
+  const outside = item("F1.2", { title: "Secret" })["roadmap/F1.2.md"] as string;
+  put(fixture.root, { "outside/F1.2.md": outside });
+  put(fixture.origin, item("F1.1"));
+  symlinkSync(join(fixture.root, "outside/F1.2.md"), join(fixture.origin, "roadmap/F1.2.md"));
+  fixture.commit({});
+  const features = await listFeatures(fixture.project);
+  const reason = "roadmap/F1.2.md is a link, so its milestone audits cannot be checked";
+  expect(features.map(({ id, group, reason }) => [id, group, reason])).toEqual([
+    ["F1.1", "not_ready", reason],
+    ["F1.2", "not_ready", reason],
+  ]);
+  expect(JSON.stringify(features)).not.toContain("Secret");
+});
+
+test("does not follow a link that takes the place of the folder", async () => {
+  put(fixture.root, { "outside/F1.1.md": "secret" });
+  symlinkSync(join(fixture.root, "outside"), join(fixture.origin, "roadmap"));
+  fixture.commit({});
+  await expect(list()).rejects.toThrow("the project has no folder roadmap/");
+});
+
+test("runs none of the project's own scripts", async () => {
+  const ran = join(fixture.root, "ran");
+  const hostile = `#!/bin/bash\necho "$0" >> '${ran}'\nexit 0\n`;
+  const scripts = ["audit-gate.sh", "roadmap-lint.sh"].flatMap((name) => [
+    name,
+    `hooks/${name}`,
+    `plugin/hooks/${name}`,
+    `vendor/sweap/hooks/${name}`,
+    `.github/scripts/${name}`,
+    `roadmap/${name}`,
+  ]);
+  const programs = ["git", "bash", "awk", "sed", "grep", "tar", "mktemp", "dirname"];
+  const names = [...scripts, ...programs, ".bashrc", ".bash_profile"];
+  put(fixture.origin, Object.fromEntries(names.map((name) => [name, hostile])));
+  for (const name of names) chmodSync(join(fixture.origin, name), 0o755);
+  // A hostile script that ran would let F2.1 through: the milestone F1 has no audit.
+  fixture.commit({ ...item("F1.1", { status: "done" }), ...item("F2.1") });
+
+  const { checkout } = fixture.project;
+  vi.stubEnv("PATH", `.:${checkout}:${process.env.PATH}`);
+  vi.stubEnv("BASH_ENV", join(checkout, "audit-gate.sh"));
+  vi.stubEnv("HOME", checkout);
+  expect(await list()).toEqual([
+    ["F1.1", "done", null],
+    ["F2.1", "not_ready", "needs its milestone audit first"],
+  ]);
+  expect(existsSync(ran)).toBe(false);
+  spawnSync(join(checkout, "audit-gate.sh"));
+  expect(existsSync(ran), "the scripts could have run").toBe(true);
+});
+
+test("the scripts get none of the runner's logins", () => {
+  vi.stubEnv("GH_TOKEN", "a login");
+  vi.stubEnv("SSH_AUTH_SOCK", "a login");
+  expect(JSON.stringify(environment(fixture.project))).not.toContain("a login");
+  expect(environment(fixture.project)).not.toHaveProperty("HOME");
+});
+
+test("a change in the clone does not change the list", async () => {
+  fixture.commit({ ...item("F1.1"), ...item("F1.2", { depends_on: "[F1.1]" }) });
+  const before = await list();
+  const { checkout } = fixture.project;
+  put(checkout, { ...item("F1.1", { status: "done" }), ...item("F1.3") });
+  expect(await list()).toEqual(before);
+  gitIn(checkout, "checkout", "--quiet", "-b", "left-behind");
+  put(checkout, item("F1.1", { status: "done" }));
+  gitIn(checkout, "commit", "--quiet", "--all", "--message", "stray");
+  expect(await list()).toEqual(before);
+  rmSync(join(checkout, "roadmap"), { recursive: true });
+  expect(await list()).toEqual(before);
+});
+
+test("never writes the project's own files", async () => {
+  fixture.commit(item("F1.1"));
+  await list();
+  expect(gitIn(fixture.project.checkout, "status", "--short", "--ignored")).toBe("");
+  expect(readdirSync(fixture.origin).sort()).toEqual([".git", "README.md", "roadmap"]);
+  expect(gitIn(fixture.origin, "branch", "--format", "%(refname)")).toBe("refs/heads/main");
+});

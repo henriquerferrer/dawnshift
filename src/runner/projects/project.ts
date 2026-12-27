@@ -1,0 +1,43 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { z } from "zod";
+
+const Project = z.object({
+  /** Names the project in addresses and folders. */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  name: z.string().min(1),
+  /** The address that git fetches the project from. */
+  repo: z
+    .string()
+    .regex(/^[^-]/)
+    .refine((repo) => !/^https?:\/\/[^/]*@/i.test(repo), "has a login in it"),
+  defaultBranch: z.string().regex(/^[^-]/),
+  /** Dawnshift's own clone. In the file, the path is relative to the data folder. */
+  checkout: z.string().min(1),
+  /** The hosts that the project's agents may reach. */
+  allowedHosts: z.array(z.string()),
+});
+export type Project = z.infer<typeof Project>;
+
+/** The project in `projects.json`, in the data folder `dir`. There is exactly one. */
+export function readProject(dir: string): Project {
+  const path = join(dir, "projects.json");
+  try {
+    const [project] = z.tuple([Project]).parse(JSON.parse(readFileSync(path, "utf8")));
+    const checkout = resolve(dir, project.checkout);
+    if (!isInside(dir, checkout)) {
+      throw new Error(`the checkout ${project.checkout} is not inside the data folder`);
+    }
+    return { ...project, checkout };
+  } catch (error) {
+    throw new Error(`cannot use ${path}: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+/** Whether `path`, which need not exist yet, is in `dir` also after following links. */
+function isInside(dir: string, path: string): boolean {
+  let existing = path;
+  while (!existsSync(existing)) existing = dirname(existing);
+  const real = resolve(realpathSync(existing), relative(existing, path));
+  return path.startsWith(resolve(dir) + sep) && real.startsWith(realpathSync(dir) + sep);
+}

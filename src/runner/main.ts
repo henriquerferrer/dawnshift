@@ -6,6 +6,7 @@ import type { CommandAnswer } from "../core/contract.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { beat } from "../core/runner-status.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
+import { keepFresh, refresh } from "./projects/refresh.ts";
 import { version } from "./version.ts";
 
 const BEAT_EVERY = 5000;
@@ -15,9 +16,10 @@ const LOOK_EVERY = 500;
  * What to do for each kind of command. The result is saved as JSON. A throw refuses the command, and
  * so does a result that JSON cannot hold.
  */
-export type Handlers = Readonly<Record<string, (payload: unknown) => unknown>>;
+export type Handlers = Readonly<Record<string, (payload: unknown, db: Db) => unknown>>;
 
-export function startRunner(dir: string, handlers: Handlers): void {
+/** Returns the runner's one connection to the database. */
+export function startRunner(dir: string, handlers: Handlers): Db {
   holdLock(dir);
   const db = openDb(databasePath(dir), "normal");
   recoverCommands(db);
@@ -31,6 +33,7 @@ export function startRunner(dir: string, handlers: Handlers): void {
       void carryOut(db, next, handlers);
     }
   }, LOOK_EVERY);
+  return db;
 }
 
 async function carryOut(db: Db, { id, kind, payload }: Command, handlers: Handlers): Promise<void> {
@@ -38,7 +41,7 @@ async function carryOut(db: Db, { id, kind, payload }: Command, handlers: Handle
   try {
     const handler = Object.hasOwn(handlers, kind) ? handlers[kind] : undefined;
     if (!handler) throw new Error(`the runner does not know the command ${kind}`);
-    answer = { ok: true, result: asJson(kind, await handler(payload)) };
+    answer = { ok: true, result: asJson(kind, await handler(payload, db)) };
   } catch (error) {
     answer = { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
@@ -76,7 +79,9 @@ function holdLock(dir: string): void {
 
 if (import.meta.main) {
   try {
-    startRunner(createDataDir(), {});
+    const dir = createDataDir();
+    const db = startRunner(dir, { refresh: (_, db) => refresh(db, dir) });
+    keepFresh(db, dir);
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);
