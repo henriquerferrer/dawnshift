@@ -1,0 +1,79 @@
+import Database from "better-sqlite3";
+import { clock } from "../clock.ts";
+import { MIGRATIONS } from "./migrations/index.ts";
+
+export type Db = Database.Database;
+/** Whether a database holds real work or the made-up work of a demo. Fixed when it is created. */
+export type Mode = "normal" | "demo";
+export type Migration = (db: Db) => void;
+
+/** How long to wait, in milliseconds, for another program to let go of the file. */
+const PATIENCE = 10_000;
+
+export function openDb(path: string, mode: Mode, migrations = MIGRATIONS): Db {
+  const db = new Database(path, { timeout: PATIENCE });
+  try {
+    turnOnWal(db);
+    db.transaction(() => migrate(db, path, mode, migrations)).immediate();
+    // From here on SQLite refuses changes, except inside `write`.
+    db.pragma("query_only = ON");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/** The number of migrations the database has had. */
+export function schemaVersion(db: Db): number {
+  return db.pragma("user_version", { simple: true }) as number;
+}
+
+/**
+ * Runs `fn` in one transaction and returns its result. The transaction takes the write lock before
+ * `fn` starts: one that reads first and takes the lock at its first change fails at once when
+ * another program wrote in between. A `write` inside another belongs to the outer one.
+ */
+export function write<T>(db: Db, fn: () => T): T {
+  if (db.inTransaction) return db.transaction(fn)();
+  db.pragma("query_only = OFF");
+  try {
+    return db.transaction(fn).immediate();
+  } finally {
+    db.pragma("query_only = ON");
+  }
+}
+
+function migrate(db: Db, path: string, mode: Mode, migrations: readonly Migration[]): void {
+  const from = schemaVersion(db);
+  if (from > migrations.length) {
+    throw new Error(
+      `${path} has schema ${from}, newer than the ${migrations.length} this version of Dawnshift knows`,
+    );
+  }
+  if (from > 0) {
+    const saved = db.prepare("SELECT value FROM meta WHERE key = 'mode'").pluck().get();
+    if (saved !== mode) {
+      throw new Error(`${path} was created in ${saved} mode and cannot be opened in ${mode} mode`);
+    }
+  }
+  if (from === migrations.length) return;
+  for (const migration of migrations.slice(from)) migration(db);
+  if (from === 0) db.prepare("INSERT INTO meta VALUES ('mode', ?)").run(mode);
+  db.pragma(`user_version = ${migrations.length}`);
+}
+
+/** SQLite does not wait by itself when another program holds the file during this switch. */
+function turnOnWal(db: Db): void {
+  const deadline = clock.now() + PATIENCE;
+  for (;;) {
+    try {
+      db.pragma("journal_mode = WAL");
+      return;
+    } catch (error) {
+      const busy = error instanceof Database.SqliteError && error.code.startsWith("SQLITE_BUSY");
+      if (!busy || clock.now() > deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}

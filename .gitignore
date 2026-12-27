@@ -6,6 +6,9 @@
 
 node_modules/
 dist/
+.output/
+.nitro/
+.tanstack/
 test-results/
 playwright-report/
 .DS_Store
