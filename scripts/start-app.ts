@@ -12,7 +12,15 @@ openDb(databasePath(dir), "normal").close();
 
 process.env.HOST = "127.0.0.1";
 process.env.PORT = String(port);
-// Nitro prefers these over the two above.
-for (const name of ["NITRO_HOST", "NITRO_PORT", "NITRO_UNIX_SOCKET"]) delete process.env[name];
+// Nitro prefers the first three over the two above, and serves https when the last two are set.
+for (const name of [
+  "NITRO_HOST",
+  "NITRO_PORT",
+  "NITRO_UNIX_SOCKET",
+  "NITRO_SSL_CERT",
+  "NITRO_SSL_KEY",
+]) {
+  delete process.env[name];
+}
 
 await import(new URL("../.output/server/index.mjs", import.meta.url).href);

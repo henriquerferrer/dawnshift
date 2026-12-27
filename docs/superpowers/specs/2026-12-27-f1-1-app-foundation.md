@@ -28,3 +28,4 @@ together do not both create it.
 | health before and after a kill; address and port; the page | `e2e/app.spec.ts` |
 | a page component that imports the database | `test/import-protection.test.ts` |
 | data folder and settings | `src/core/settings.test.ts` |
+| the dev server's port | `test/dev-server.test.ts` |

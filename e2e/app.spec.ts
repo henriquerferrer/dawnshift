@@ -65,6 +65,12 @@ test("health gives the version and the schema, and the same after a kill and a r
   expect(await health(app)).toEqual(before);
 });
 
+test("speaks plain http when it inherits a certificate for Nitro", async ({ app }) => {
+  // Nitro would read these as files and fail to start; with real ones it would serve https.
+  await app.start({ NITRO_SSL_CERT: "certificate", NITRO_SSL_KEY: "key" });
+  await health(app);
+});
+
 for (const name of [
   "nothing",
   "HOST",
