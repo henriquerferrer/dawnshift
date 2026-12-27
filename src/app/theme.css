@@ -62,6 +62,9 @@
   /* Heights of what can be pressed: the main action, and any other. */
   --spacing-control-main: 52px;
   --spacing-control: 48px;
+  /* The navigation: the height of the bar below 900px, the width of the sidebar from there on. */
+  --spacing-bar: 68px;
+  --spacing-sidebar: 220px;
 
   /* The reading column, and a dialog. */
   --container-column: 40rem;

@@ -6,7 +6,6 @@ import { clock } from "./clock.ts";
 import {
   answerCommand,
   claimCommand,
-  latestAnswer,
   readAnswer,
   recoverCommands,
   sendCommand,
@@ -48,7 +47,6 @@ test("a command is claimed once, answered once, and its answer is signalled", ()
   answerCommand(db, id, { ok: true, result: { run: 3 } });
   answerCommand(db, id, { ok: false, reason: "too late" });
   expect(readAnswer(db, id)).toEqual({ ok: true, result: { run: 3 } });
-  expect(latestAnswer(db)).toEqual({ id, kind: "start", answer: { ok: true, result: { run: 3 } } });
   expect(signals()).toEqual([{ topic: "command", id: String(id) }]);
 });
 

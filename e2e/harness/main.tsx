@@ -1,0 +1,111 @@
+// Pages for the tests of the contract check: `/good` keeps the rules with the app's own shell and
+// screen states, and each of the others breaks the one it is named after.
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import "../../src/app/theme.css";
+import { AppShell } from "../../src/app/components/AppShell.tsx";
+import { SCREEN_STATES, ScreenFailed } from "../../src/app/components/screen-states.tsx";
+import { Button } from "../../src/app/components/ui/Button.tsx";
+import { EmptyState } from "../../src/app/components/ui/EmptyState.tsx";
+
+const root = createRootRoute({
+  staticData: { kind: "page", title: "Page not found" },
+  component: () => (
+    <AppShell reconnecting={false} runnerSilent={false}>
+      <Outlet />
+    </AppShell>
+  ),
+});
+
+type Part = () => ReactNode;
+type Page = {
+  nav?: "waiting" | "runs" | "none";
+  /** Shown with the rows. */
+  beside?: Part;
+  ready?: Part;
+  empty?: Part;
+  pending?: Part;
+  failed?: Part;
+};
+
+function page(path: string, { nav = "waiting", beside, ready, empty, pending, failed }: Page) {
+  const route = createRoute({
+    getParentRoute: () => root,
+    path,
+    staticData: { kind: "page", title: "A page", nav, states: ["ready"] },
+    loader: async (): Promise<string[]> => {
+      const response = await fetch("/_serverFn/rows");
+      if (!response.ok) throw new Error(`answered ${response.status}`);
+      return response.json();
+    },
+    component: () => {
+      // The types know the routes of the app, not these.
+      const rows = route.useLoaderData() as unknown as string[];
+      if (rows.length === 0) return empty ? empty() : <EmptyState>No runs yet.</EmptyState>;
+      if (ready) return ready();
+      return (
+        <>
+          <p>{rows.join()}</p>
+          {beside?.()}
+        </>
+      );
+    },
+    ...(pending && { pendingComponent: pending }),
+    ...(failed && { errorComponent: failed }),
+  });
+  return route;
+}
+
+const RetryNothing = () => (
+  <div data-state="failed">
+    It failed. <Button>Retry</Button>
+  </div>
+);
+
+const routeTree = root.addChildren([
+  page("/start", {}),
+  page("/good", {}),
+  page("/no-navigation", { nav: "none" }),
+
+  page("/two-headings", { beside: () => <h1>Another</h1> }),
+  page("/two-mains", { beside: () => <main>Another</main> }),
+  page("/wrong-entry", { nav: "runs" }),
+  page("/wide", { beside: () => <div style={{ width: 1500 }}>Wide</div> }),
+  page("/small-button", { beside: () => <button type="button">Small</button> }),
+  page("/cut-off-button", {
+    beside: () => (
+      <div style={{ overflow: "hidden" }}>
+        <div style={{ width: 200, marginLeft: -100 }}>
+          <Button>Half of this is gone</Button>
+        </div>
+      </div>
+    ),
+  }),
+  page("/unnamed-field", { beside: () => <input style={{ height: 48, width: 100 }} /> }),
+
+  page("/only-a-heading", { ready: () => null }),
+  page("/empty-without-words", { empty: () => <EmptyState>{null}</EmptyState> }),
+  page("/loading-without-words", { pending: () => null }),
+  page("/failed-as-empty", { failed: () => <EmptyState>No runs yet.</EmptyState> }),
+  page("/failed-as-empty-in-its-own-words", {
+    failed: () => (
+      <>
+        <ScreenFailed />
+        <p>No runs yet.</p>
+      </>
+    ),
+  }),
+  page("/failed-without-retry", { failed: () => <p data-state="failed">It failed.</p> }),
+  page("/retry-does-nothing", { failed: RetryNothing }),
+]);
+
+createRoot(document.getElementById("root") as HTMLElement).render(
+  <RouterProvider router={createRouter({ routeTree, ...SCREEN_STATES })} />,
+);

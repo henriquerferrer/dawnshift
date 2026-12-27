@@ -5,6 +5,7 @@ import type { Health } from "../../core/contract.ts";
 import { schemaVersion } from "../../core/db/open.ts";
 
 export const Route = createFileRoute("/api/health")({
+  staticData: { kind: "api" },
   server: {
     handlers: {
       GET: () =>
