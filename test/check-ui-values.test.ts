@@ -33,6 +33,11 @@ test.each([
   ["a short hex colour", 'const line = "1px solid #ccc";', "#ccc"],
   ["a hex colour with opacity", 'const shade = "#0a0a0a80";', "#0a0a0a80"],
   ["a colour function", 'const shade = "rgb(10 10 10)";', "rgb("],
+  ["a colour in a wide colour space", 'const shade = "color(display-p3 1 0 0)";', "color("],
+  ["a mixed colour", 'const shade = "color-mix(in srgb, red, blue)";', "color-mix("],
+  ["a colour after a comment", '/* Red. */ const shade = "#fed";', "#fed"],
+  ["a colour under a glob", 'const all = "src/*.ts"; const shade = "#fed"; // */', "#fed"],
+  ["a rule for all elements", "* { color: #fed; }", "#fed"],
   ["an arbitrary colour", '<p className="mt-2 bg-[#fff]" />', "bg-[#fff]"],
   ["an arbitrary size", '<p className="p-[13px]" />', "p-[13px]"],
   ["an arbitrary size in a template", `const box = \`w-[\${width}px]\`;`, "w-[$"],
@@ -109,7 +114,9 @@ test.each([
   "group-data-[a=b]/(--x):p-4",
 ])("%s fails, its variant holds a value in round brackets", (name) => {
   write("src/app/Thing.tsx", `<p className="${name}" />\n`);
-  expect(check(project).output).toContain(`src/app/Thing.tsx:1: ${name} is a raw value`);
+  const { status, output } = check(project);
+  expect(output).toContain(`src/app/Thing.tsx:1: ${name} is a raw value`);
+  expect(status).toBe(1);
 });
 
 test.each([
@@ -122,6 +129,12 @@ test.each([
   ["the same link in an expression", '<a href={"#face"}>Face</a>'],
   ["a reference inside an SVG", '<path fill="url(#abc)" />'],
   ["an issue number in a comment", "  // See #123."],
+  ["an issue number in a block comment", "/* See #1234. */"],
+  ["an issue number in a comment between elements", "  {/* See #123. */}"],
+  ["an issue number in a longer comment", "/**\n * See #123,\n * and #1234.\n */"],
+  ["an id that starts like a colour", 'const add = document.querySelector("#add-button");'],
+  ["the part of a page a link goes to", '<Link to="/runs" hash="#fed" />'],
+  ["a call to a function named color", "const shade = color(stage, from);"],
   ["an index signature", "type Names = { [key: string]: string };"],
   ["a list index", "const last = runs[runs.length - 1];"],
   ["a function call", "const next = follow(--left, run.stage);"],
@@ -142,6 +155,11 @@ test("only src/app/theme.css may hold raw values", () => {
     expect(check(project).output).toContain(`${file}:1: `);
     rmSync(join(project, file));
   }
+});
+
+test("a colour below a longer comment is reported on its own line", () => {
+  write("src/app/Thing.tsx", '/*\n * See #123.\n */\nconst shade = "#fed";\n');
+  expect(check(project).output).toMatch(/^src\/app\/Thing\.tsx:4: #fed is a raw value[^\n]*\n$/);
 });
 
 test("it reports each raw value, not just the first", () => {

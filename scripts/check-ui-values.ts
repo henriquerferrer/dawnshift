@@ -6,11 +6,13 @@ import { join } from "node:path";
 const THEME = "src/app/theme.css";
 const FILES = /\.(css|html|svg|[cm]?[jt]sx?)$/;
 
-// Not the `#add` of a link to a part of a page, nor the `url(#id)` of an SVG.
+// Not the `#add` of a link to a part of a page or of `#add-button`, nor the `url(#id)` of an SVG.
+// `color(` counts with a colour space after it: a function may have that name.
 const COLOUR =
-  /(?<![\w&/]|href\s*[=:]\s*\{?\s*["'`]|url\(["']?)#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/gi;
+  /(?<![\w&/]|(?:href|hash)\s*[=:]\s*\{?\s*["'`]|url\(["']?)#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\w-])|\b(?:(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(|color\((?=\s*(?:from|srgb|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz)[\w-]*\s))/gi;
 // Never drawn, and `#123` there is an issue. Classes still count: Tailwind reads comments too.
-const COMMENT_LINE = /^\s*\/\//;
+// At the start of a line, where `/*` is not part of a text such as "src/*.ts".
+const COMMENT = /^[^\S\n]*(?:\/\/.*|\{?\/\*[\s\S]*?\*\/)/gm;
 
 // What may stand right before a class for Tailwind to see it, `}` of a template expression included.
 const CLASS_START = /(?<=^|[\s"'`.>}])[^\s"'`.>}]/g;
@@ -58,7 +60,8 @@ function arbitraryClass(line: string, start: number): string | undefined {
   return raw ? line.slice(start, end) : undefined;
 }
 
-function rawValues(line: string): string[] {
+/** The raw values of a line; `drawn` is the same line without its comments. */
+function rawValues(line: string, drawn: string): string[] {
   const classes: string[] = [];
   let checked = 0;
   for (const { index } of line.matchAll(CLASS_START)) {
@@ -67,7 +70,7 @@ function rawValues(line: string): string[] {
     classes.push(name);
     checked = index + name.length;
   }
-  const colours = COMMENT_LINE.test(line) ? [] : [...line.matchAll(COLOUR)].map(([c]) => c);
+  const colours = [...drawn.matchAll(COLOUR)].map(([colour]) => colour);
   return [
     ...classes,
     ...colours.filter((colour) => !classes.some((name) => name.includes(colour))),
@@ -79,8 +82,10 @@ for (const folder of ["src/app", "src/routes"]) {
   for (const name of readdirSync(folder, { recursive: true, encoding: "utf8" }).sort()) {
     const file = join(folder, name);
     if (file === THEME || !FILES.test(file)) continue;
-    for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
-      for (const value of rawValues(line)) {
+    const text = readFileSync(file, "utf8");
+    const drawn = text.replace(COMMENT, (comment) => comment.replace(/./g, " ")).split("\n");
+    for (const [index, line] of text.split("\n").entries()) {
+      for (const value of rawValues(line, drawn[index] ?? "")) {
         found = true;
         console.error(`${file}:${index + 1}: ${value} is a raw value; use a token from ${THEME}`);
       }
