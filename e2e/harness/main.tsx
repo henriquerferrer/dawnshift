@@ -1,5 +1,5 @@
-// Pages for the tests of the contract check: `/good` keeps the rules with the app's own shell and
-// screen states, and each of the others breaks the one it is named after.
+// Pages for the tests of the contract check, with the app's own shell and screen states. The ones up
+// to `/no-navigation` keep the rules; those after it break the one they are named after.
 import {
   createRootRoute,
   createRoute,
@@ -80,10 +80,19 @@ const OnlyRetry = () => {
   );
 };
 
+const AROUND_A_BUTTON = (
+  <>
+    No runs yet. Press <Button>Start a run</Button> to have one.
+  </>
+);
+
 const routeTree = root.addChildren([
   page("/start", {}),
   page("/empty-start", { ready: () => <EmptyState>Nothing here yet.</EmptyState> }),
   page("/good", {}),
+  page("/good-with-a-button", {
+    empty: () => <EmptyState action={<Button>Start a run</Button>}>No runs yet.</EmptyState>,
+  }),
   page("/no-navigation", { nav: "none" }),
 
   page("/two-headings", { beside: () => <h1>Another</h1> }),
@@ -114,6 +123,24 @@ const routeTree = root.addChildren([
       <>
         <ScreenFailed />
         <p>No runs yet.</p>
+      </>
+    ),
+  }),
+  page("/failed-as-empty-without-its-button", {
+    empty: () => <EmptyState action={<Button>Start a run</Button>}>No runs yet.</EmptyState>,
+    failed: () => (
+      <>
+        <ScreenFailed />
+        <p>No runs yet.</p>
+      </>
+    ),
+  }),
+  page("/failed-as-empty-around-a-button", {
+    empty: () => <EmptyState>{AROUND_A_BUTTON}</EmptyState>,
+    failed: () => (
+      <>
+        <ScreenFailed />
+        <p>{AROUND_A_BUTTON}</p>
       </>
     ),
   }),

@@ -354,6 +354,31 @@ for (const [path, state, problem] of [
   });
 }
 
+/** Reads the empty text from the page, as the check of the app's own pages does. */
+async function checkFailedAfterEmpty(page: Page, harness: ViteDevServer, path: string) {
+  await answer(page, []);
+  const address = `${urlOf(harness)}/${path}`;
+  await page.goto(address);
+  const empty = await emptyWords(page);
+  const from = `${urlOf(harness)}/start`;
+  await checkUnfinished(page, { from, address, nav: "waiting", state: "failed" }, empty);
+}
+
+for (const path of [
+  "failed-as-empty-in-its-own-words",
+  "failed-as-empty-without-its-button",
+  "failed-as-empty-around-a-button",
+]) {
+  harnessTest(`the check reads the empty text and refuses ${path}`, async ({ harness, page }) => {
+    await expect(checkFailedAfterEmpty(page, harness, path)).rejects.toThrow("No runs yet.");
+  });
+}
+
+harnessTest("a page whose empty state has a button passes, failed", async ({ harness, page }) => {
+  await checkFailedAfterEmpty(page, harness, "good-with-a-button");
+  await expect(page.getByText("No runs yet.")).toBeVisible();
+});
+
 // Neither the time on the server nor the one in most places on earth.
 harnessTest.describe("in Kathmandu", () => {
   harnessTest.use({ timezoneId: "Asia/Kathmandu", locale: "en-US" });

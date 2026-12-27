@@ -31,6 +31,9 @@ const wordsOf = (locator: Locator) =>
     return words;
   }, PRESSED);
 
+/** Two texts that look the same can be spaced differently in the document. */
+const withoutSpaces = (words: string) => words.replace(/\s/g, "");
+
 async function checkNavigation(page: Page, width: number, current: PageRoute["nav"]) {
   const navigation = page.getByRole("navigation", { name: "Main" });
   if (current === "none") return expect(page.getByRole("navigation")).toHaveCount(0);
@@ -95,9 +98,9 @@ export async function checkState(page: Page, state: State): Promise<void> {
   expect(await wordsOf(mark(page, state)), "no words but those of a control").toMatch(/\p{L}/u);
 }
 
-/** What the page says when there is nothing. */
+/** What the page says when there is nothing, outside its controls. */
 export async function emptyWords(page: Page): Promise<string> {
-  return (await mark(page, "empty").innerText()).trim();
+  return (await wordsOf(mark(page, "empty"))).trim();
 }
 
 /**
@@ -152,7 +155,10 @@ export async function checkUnfinished(
   if (state === "loading") {
     letThrough();
   } else {
-    if (empty) await expect(main(page)).not.toContainText(empty, { useInnerText: true });
+    if (empty) {
+      const words = withoutSpaces(await wordsOf(main(page)));
+      expect(words.includes(withoutSpaces(empty)), `says the empty text: ${empty}`).toBe(false);
+    }
     const retry = mark(page, "failed").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
     letThrough();
