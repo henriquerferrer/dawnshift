@@ -178,6 +178,15 @@ test("does not run the caller when the fetch fails", async () => {
   expect(fn).not.toHaveBeenCalled();
 });
 
+test("leaves the clone as it was when the fetch fails", async () => {
+  fixture.commit({ "a.txt": "one" });
+  await fresh(() => {});
+  rmSync(fixture.origin, { recursive: true });
+  await expect(fresh(() => {})).rejects.toThrow("git fetch: ");
+  expect(gitIn(clone, "status", "--short")).toBe("");
+  expect(fixture.read("a.txt")).toBe("one");
+});
+
 test("two failures to connect read the same, however long each took", async () => {
   const project = { ...fixture.project, repo: "http://127.0.0.1:1/project.git" };
   const failure = withFreshCheckout(project, () => {});

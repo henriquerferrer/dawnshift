@@ -107,10 +107,6 @@ async function freshen(project: Project): Promise<void> {
   // Left by a git that was killed. No branch can have a name that ends this way.
   for (const lock of globSync(["*.lock", "refs/**/*.lock"], { cwd: own })) rmSync(join(own, lock));
 
-  // Without its index git takes no file for unchanged: further down it removes the files and
-  // writes them anew. A damaged one would already stop the fetch.
-  rmSync(join(own, "index"), { force: true });
-
   // Harmless when done already, so a first time that was cut short needs no care.
   await git(project, "init", "--quiet", "--template=");
   await git(project, "config", "remote.origin.url", repo);
@@ -120,10 +116,15 @@ async function freshen(project: Project): Promise<void> {
     "fetch",
     "--quiet",
     "--no-tags",
+    // To look for submodules, git would read the index, and a damaged one would stop it.
+    "--no-recurse-submodules",
     "origin",
     `+refs/heads/${defaultBranch}:${remote}`,
   );
 
+  // Without its index git takes no file for unchanged: it removes the files and writes them anew.
+  // Not before the fetch, which can fail: the clone would be left as if each file were deleted.
+  rmSync(join(own, "index"), { force: true });
   await git(project, "clean", "--quiet", "-ffdx", "--exclude=/.claude/sweap-merge/");
   await git(project, "checkout", "--quiet", "--force", "-B", defaultBranch, remote);
 }

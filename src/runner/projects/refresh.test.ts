@@ -7,6 +7,7 @@ import { readAnswer, sendCommand } from "../../core/commands.ts";
 import { type Db, openDb } from "../../core/db/open.ts";
 import { readFeatures } from "../../core/features.ts";
 import { databasePath } from "../../core/settings.ts";
+import { withFreshCheckout } from "./checkout.ts";
 import { Fixture, item } from "./fixture.ts";
 import { keepFresh, refresh } from "./refresh.ts";
 
@@ -67,12 +68,19 @@ test("a refresh signals when the list changes, and when it fails, fails otherwis
 
 test("reads the list at once and then every 10 minutes", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  // A read that has begun is over after one more turn. `vi.waitFor` would move the clock.
+  const readsAreOver = () => withFreshCheckout(fixture.project, () => {});
   fixture.commit(item("F1.1"));
   const stop = keepFresh(db, fixture.dir);
-  await vi.waitFor(() => expect(ids()).toEqual(["F1.1"]), { timeout: PATIENCE });
+  await readsAreOver();
+  expect(ids()).toEqual(["F1.1"]);
   fixture.commit(item("F1.2"));
-  vi.advanceTimersByTime(10 * 60_000);
-  await vi.waitFor(() => expect(ids()).toEqual(["F1.1", "F1.2"]), { timeout: PATIENCE });
+  vi.advanceTimersByTime(10 * 60_000 - 1);
+  await readsAreOver();
+  expect(ids(), "too early").toEqual(["F1.1"]);
+  vi.advanceTimersByTime(1);
+  await readsAreOver();
+  expect(ids()).toEqual(["F1.1", "F1.2"]);
   stop();
 }, 60_000);
 
