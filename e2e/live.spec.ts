@@ -93,16 +93,22 @@ test("shows a change made between rendering the page and opening the stream", as
     await held;
     await route.continue();
   });
+  // A page that starts more than a second after it was rendered reads by itself, and a slow read
+  // could find the answer. By this clock what was rendered is never old.
+  await page.clock.setFixedTime(new Date());
+  const reads: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.url().includes("/_serverFn/")) reads.push(sent.url());
+  });
   await page.goto(app.url);
   await streamAsked;
-  // Whatever the page reads by itself when it starts is done before the change.
-  await page.waitForTimeout(1000);
   const id = sendCommand(db, "dance");
   await expect
     .poll(() => db.prepare("SELECT answered_at FROM commands WHERE id = ?").pluck().get(id))
     .not.toBeNull();
   await page.waitForTimeout(1000);
   await expect(answer(page, "dance")).toBeHidden();
+  expect(reads).toEqual([]);
   letStreamOpen();
   await expect(answer(page, "dance")).toBeVisible();
 });
