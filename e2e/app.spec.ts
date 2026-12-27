@@ -133,3 +133,16 @@ test("the page shows the name with a clean console and no request to another hos
   expect(complaints).toEqual([]);
   expect([...hosts]).toEqual([`127.0.0.1:${app.port}`]);
 });
+
+test("the built app is set in Inter, from a file of its own", async ({ app, page }) => {
+  await app.start();
+  const fonts: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "font") fonts.push(request.url());
+  });
+  await page.goto(app.url);
+  await page.waitForLoadState("networkidle");
+  await expect(page.locator("body")).toHaveCSS("font-family", /^"Inter Variable"/);
+  expect(fonts.length).toBeGreaterThan(0);
+  for (const font of fonts) expect(font).toContain(`${app.url}/`);
+});

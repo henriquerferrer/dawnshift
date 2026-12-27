@@ -8,6 +8,21 @@ export const Health = z.object({
 });
 export type Health = z.infer<typeof Health>;
 
+/** Where a run is in the loop. The design note's vocabulary. */
+export const Stage = z.enum(["build", "review", "fix", "publish", "checks", "merge"]);
+export type Stage = z.infer<typeof Stage>;
+
+/** How a run is doing. `stopped` and `merged` are the end of it. */
+export const Status = z.enum([
+  "running",
+  "waiting_answer",
+  "waiting_usage",
+  "stuck",
+  "stopped",
+  "merged",
+]);
+export type Status = z.infer<typeof Status>;
+
 /** What a signal can be about. `command`: the runner answered one. `alerts`: a subscription came or went. */
 export const Topic = z.enum(["project", "run", "question", "command", "alerts", "runner"]);
 export type Topic = z.infer<typeof Topic>;
