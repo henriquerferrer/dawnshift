@@ -1,5 +1,5 @@
 // A project with a pull request on a made-up GitHub, for the tests in this folder.
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Fixture, item, put } from "../projects/fixture.ts";
@@ -133,6 +133,12 @@ export class MergeFixture extends Fixture {
     const github = this.github;
     change(github);
     this.github = github;
+  }
+
+  /** Whether GitHub answers nothing but the question for the login until this is false again. */
+  set holdsAnswers(holds: boolean) {
+    if (holds) writeFileSync(`${this.#file}.hold`, "");
+    else rmSync(`${this.#file}.hold`, { force: true });
   }
 
   /** What `gh` was asked so far. */

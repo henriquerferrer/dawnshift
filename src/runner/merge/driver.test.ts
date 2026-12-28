@@ -474,6 +474,7 @@ describe("a tick that outlives the runner", () => {
   }
 
   test("is waited for, so that nothing changes under its merge check, and the answer is again", async () => {
+    fixture.holdsAnswers = true;
     const driver = await leaveOneBehind();
     fixture.commit({ "README.md": "New\n" });
     const seen: string[] = [];
@@ -482,7 +483,15 @@ describe("a tick that outlives the runner", () => {
       const text = existsSync(file) ? readFileSync(file, "utf8") : "";
       if (isAlive(driver)) seen.push(text);
     }, 5);
-    expect(await next()).toEqual({ kind: "again" });
+    const looks = vi.spyOn(process, "kill");
+    const answer = next();
+    // The driver cannot end before its answers come, so this sees the runner wait for it.
+    const waits = () => looks.mock.calls.filter(([pid]) => pid === driver).length;
+    await expect.poll(waits, { timeout: 30_000 }).toBeGreaterThan(1);
+    seen.push(fixture.read("README.md"));
+    looks.mockRestore();
+    fixture.holdsAnswers = false;
+    expect(await answer).toEqual({ kind: "again" });
     clearInterval(watch);
     expect(new Set(seen)).toEqual(new Set(["A project\n"]));
     expect(fixture.read("README.md")).toBe("New\n");

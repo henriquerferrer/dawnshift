@@ -1,7 +1,7 @@
 // Stands in for `gh`. It answers from the file that its first argument names (see fixture.ts), and
 // adds what it was asked to the log beside that.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { GitHub } from "./fixture.ts";
 
@@ -18,8 +18,10 @@ const refuse = (reason: string) => {
   process.exitCode = 1;
 };
 
-await new Promise((resolve) => setTimeout(resolve, github.slow));
 const command = args.slice(0, 2).join(" ");
+const wait = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+await wait(github.slow);
+while (command !== "auth token" && existsSync(`${file}.hold`)) await wait(10);
 if (github.down) refuse("gh: HTTP 502");
 else if (command === "auth token") {
   if (process.env.HOME === "/var/empty") refuse("no oauth token found for github.com");
