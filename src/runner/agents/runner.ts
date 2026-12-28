@@ -10,6 +10,7 @@ import {
   USAGE_LIMIT_ERROR_PREFIXES,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { Question } from "../../core/contract.ts";
 import type { Run } from "../../core/runs.ts";
 import { claude } from "../../core/settings.ts";
 import { checkContainer } from "../container/check.ts";
@@ -20,7 +21,7 @@ import { readFollowed, withFreshCheckout } from "../projects/checkout.ts";
 import type { Project } from "../projects/project.ts";
 import type { Command } from "../workspace/commits.ts";
 import { projectOf } from "../workspace/folders.ts";
-import { type Answer, ASK, askHook, ONE_AT_A_TIME, type Question, questionIn } from "./ask-hook.ts";
+import { type Answer, ASK, askHook, ONE_AT_A_TIME, questionIn } from "./ask-hook.ts";
 
 /** How the work of an agent ended. */
 export type Ending<T = unknown> =
@@ -46,10 +47,13 @@ export type AgentRequest<T = unknown> = {
   prompt: string;
   /** The session to go on with. When it is gone, a new one starts with `prompt`. */
   resume?: string | null;
-  /** What a resumed session is told, such as why its work came back. "Go on", unless said otherwise. */
+  /**
+   * What a resumed session is told, such as why its work came back. "Go on", unless said otherwise.
+   * A session that still waits for `answer` gets only that.
+   */
   message?: string;
   /** The owner's answer to the question that the resumed session ended with. */
-  answer?: Answer;
+  answer?: Answer | undefined;
   /** What the agent has to hand in at the end. */
   schema: z.ZodType<T>;
   /** Ends the agent when it is aborted. */
@@ -129,11 +133,12 @@ export class ClaudeRunner implements AgentRunner {
   async *#work<T>(request: AgentRequest<T>): AsyncGenerator<AgentEvent<T>, Ending<T>> {
     const { resume, answer, message, prompt } = request;
     if (resume) {
-      const next = answer ? { answer } : { prompt: message ?? GO_ON };
+      const goOn = message ?? GO_ON;
+      const next = answer ? { answer } : { prompt: goOn };
       let end = yield* this.#session(request, { resume, ...next });
       if (end.kind === "nothing_said" && answer) {
         // The session had the answer before its process died. It says nothing when it is told nothing.
-        end = yield* this.#session(request, { resume, prompt: `${answered(answer)}\n\n${GO_ON}` });
+        end = yield* this.#session(request, { resume, prompt: `${answered(answer)}\n\n${goOn}` });
       }
       if (end.kind === "nothing_said") return SAID_NOTHING;
       if (end.kind !== "gone") return end;

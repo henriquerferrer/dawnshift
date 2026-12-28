@@ -428,6 +428,15 @@ test("an answer that the session has already is said again, so that the work goe
   expect(calls[1]?.prompt).toContain(answer.text);
 });
 
+test("an agent whose work came back hears why, also when it had an answer before that", async () => {
+  const told = request({ resume: SESSION, answer, message: "Nothing was committed" });
+  await all(runner([says(), finishes()]).run(told));
+  expect(calls[1]?.options.resume).toBe(SESSION);
+  expect(calls[1]?.prompt).toContain(answer.text);
+  expect(calls[1]?.prompt).toMatch(/Nothing was committed$/);
+  expect(calls[1]?.prompt).not.toContain("interrupted");
+});
+
 test.each([
   ["two questions", questions(TEA, "Milk?")],
   ["no question", questions()],

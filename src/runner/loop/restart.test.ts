@@ -8,10 +8,13 @@ import { readAnswer, sendCommand } from "../../core/commands.ts";
 import type { CommandAnswer, Stage } from "../../core/contract.ts";
 import { type Db, openDb, write } from "../../core/db/open.ts";
 import { readFeatures } from "../../core/features.ts";
+import { readWaiting } from "../../core/questions.ts";
 import { type Run, readRun } from "../../core/runs.ts";
 import { databasePath } from "../../core/settings.ts";
+import { Worker } from "../../core/two-processes.ts";
 import { buildImage } from "../container/docker.ts";
 import { Fixture, item } from "../projects/fixture.ts";
+import type { Request } from "../questions.worker.ts";
 import { createWorkspace } from "../workspace/folders.ts";
 import type { Outcome } from "./machine.ts";
 import type { Tried } from "./restart.worker.ts";
@@ -70,6 +73,11 @@ const triedAre = (...stages: Stage[]) =>
 const status = () => readRun(db, 1)?.run.status;
 const statusIs = (expected: string) => expect.poll(status, { timeout: PATIENCE }).toEqual(expected);
 const end = (outcome: Outcome) => runner?.send(outcome);
+const QUESTION = {
+  text: "Tea or coffee?",
+  options: [{ label: "Tea", description: "It is there already." }],
+};
+const asked: Outcome = { kind: "asked", toolUseId: "toolu_1", question: QUESTION };
 
 test("killed in each stage in turn, a new runner carries on from that stage once", async () => {
   launch();
@@ -100,7 +108,7 @@ test("a run that waits for an answer still waits after a restart", async () => {
   launch();
   await command("start", start("F1.1"));
   await triedAre("build");
-  end({ kind: "asked" });
+  end(asked);
   await statusIs("waiting_answer");
   await kill();
   launch();
@@ -113,6 +121,50 @@ test("a run that waits for an answer still waits after a restart", async () => {
   }
   expect(tried).toEqual([]);
   expect(status()).toBe("waiting_answer");
+}, 120_000);
+
+test("an answer is sent once, though both programs are killed before that, and the runner after it", async () => {
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  end(asked);
+  await statusIs("waiting_answer");
+  const row = () => db.prepare("SELECT * FROM questions").all();
+  const waiting = row();
+  await kill();
+  launch();
+  // When this is answered, the new runner has looked for work.
+  for (const _ of [1, 2]) await command("retry", { id: 1 });
+  expect(row()).toEqual(waiting);
+
+  const app = await Worker.start<Request>(
+    databasePath(fixture.dir),
+    new URL("../questions.worker.ts", import.meta.url),
+  );
+  const id = readWaiting(db).questions[0]?.id as number;
+  const now = Date.now();
+  await app.ask({ do: "answer", answer: { id, text: "Cocoa, please\n" }, at: 0, now });
+  await app.stop();
+  await kill();
+  expect(tried).toEqual([]);
+  expect(row()).toMatchObject([{ send_at: now + 10_000, sent_at: null }]);
+
+  launch();
+  await triedAre("build");
+  const answer = { toolUseId: "toolu_1", question: QUESTION, text: "Cocoa, please\n" };
+  expect(tried).toEqual([{ run: 1, stage: "build", answer }]);
+  const sent = row() as { sent_at: number }[];
+  expect(sent[0]?.sent_at).toBeGreaterThanOrEqual(now + 10_000);
+  await kill();
+  launch();
+  await triedAre("build");
+  expect(tried).toEqual([{ run: 1, stage: "build", answer }]);
+  end({ kind: "done" });
+  await triedAre("build", "review");
+  expect(tried[1]).toEqual({ run: 1, stage: "review" });
+  expect(row()).toEqual(sent);
+  const kinds = readRun(db, 1)?.events.map(({ kind }) => kind);
+  expect(kinds).toEqual(["started", "asked", "answer", "done"]);
 }, 120_000);
 
 test("two start commands at once make one run, and the second is told which", async () => {

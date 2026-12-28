@@ -1,11 +1,11 @@
 // What only shows when the built app runs. The build is the test's own, so no other needs to be there.
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
 import { pairedDevice } from "../e2e/seed.ts";
 import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
-import { type Db, openDb } from "../src/core/db/open.ts";
+import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode } from "../src/core/devices.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { build, copyProject } from "./build.ts";
@@ -17,6 +17,11 @@ let functions: { id: string; name: string }[];
 
 beforeAll(async () => {
   copy = copyProject();
+  // The build leaves out server functions that no screen uses yet. F1.10 brings the screen.
+  appendFileSync(
+    join(copy, "src/routes/waiting.tsx"),
+    'export * as functions from "../app/functions/waiting.ts";\n',
+  );
   const { status, output } = build(copy);
   if (status !== 0) throw new Error(output);
   functions = JSON.parse(readFileSync(join(copy, ".output/server-functions.json"), "utf8"));
@@ -64,18 +69,21 @@ test("no server function that answers a GET writes", async () => {
   expect([...answers].filter(([, how]) => how === "failed")).toEqual([]);
   expect(answers.get("pair")).toBe("wants a POST");
   expect(answers.get("getRunner")).toBe("ran");
+  expect(answers.get("getWaiting")).toBe("ran");
+  expect(answers.get("answerQuestion")).toBe("wants a POST");
+  expect(answers.get("undoAnswer")).toBe("wants a POST");
 });
 
 /** The data of a call, the way Start's client sends it. */
-const body = (fields: Record<string, string>) => {
-  const text = (value: string) => ({ t: 1, s: value });
+const body = (fields: Record<string, string | number>) => {
+  const plain = (value: string | number) => ({ t: typeof value === "string" ? 1 : 0, s: value });
   const object = (id: number, entries: Record<string, unknown>) => ({
     t: 10,
     i: id,
     p: { k: Object.keys(entries), v: Object.values(entries) },
     o: 0,
   });
-  const data = Object.fromEntries(Object.entries(fields).map(([key, at]) => [key, text(at)]));
+  const data = Object.fromEntries(Object.entries(fields).map(([key, at]) => [key, plain(at)]));
   return JSON.stringify({ t: object(0, { data: object(1, data) }), f: 63, m: [] });
 };
 
@@ -127,4 +135,38 @@ test("neither the code nor the token is in the log or in the database", async ()
     expect(app.output).not.toContain(secret);
     expect(saved).not.toContain(secret);
   }
+});
+
+test("a paired device answers a question and takes the answer back, and what is no answer is refused", async () => {
+  write(db, () => {
+    db.exec(`
+      INSERT INTO runs
+        (project_id, feature_id, feature_title, feature_body, stage, status, started_at)
+      VALUES ('example', 'F1.1', 'Drinks', '', 'build', 'waiting_answer', 1);
+      INSERT INTO questions (run_id, tool_use_id, prompt, options, asked_at)
+      VALUES (1, 'toolu_1', 'Tea or coffee?', '[{"label":"Tea","description":"Hot"}]', 1);
+    `);
+  });
+  const answer = () => db.prepare("SELECT answer FROM questions").pluck().get();
+  const cookie = { Cookie: `${DEVICE_COOKIE}=${pairedDevice(app.dataDir)}` };
+  const post = async (name: string, fields: Record<string, string | number>, device = cookie) => {
+    const headers = { "Content-Type": "application/json", ...device };
+    return outcome(await call(name, { method: "POST", headers, body: body(fields) }));
+  };
+
+  const waiting = await outcome(await call("getWaiting", { headers: cookie }));
+  expect(waiting).toMatchObject({ how: "ran", text: expect.stringContaining("Tea or coffee?") });
+  for (const fields of [{ id: 1, text: " " }, { id: 1, text: "x".repeat(2001) }, { id: 1 }]) {
+    expect((await post("answerQuestion", fields)).how).toBe("failed");
+  }
+  const refused = await post("answerQuestion", { id: 1, option: "Cocoa" });
+  expect(refused).toMatchObject({ how: "ran", text: expect.stringContaining("not_offered") });
+  const stranger = await post("answerQuestion", { id: 1, option: "Tea" }, { Cookie: "" });
+  expect(stranger.text).toBe("Unauthorized");
+  expect(answer()).toBeNull();
+
+  expect((await post("answerQuestion", { id: 1, option: "Tea" })).how).toBe("ran");
+  expect(answer()).toBe("Tea");
+  expect((await post("undoAnswer", { id: 1 })).how).toBe("ran");
+  expect(answer()).toBeNull();
 });

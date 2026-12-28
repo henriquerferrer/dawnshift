@@ -40,7 +40,7 @@ const OUTCOMES: { [Kind in Outcome["kind"]]: Outcome & { kind: Kind } } = {
   done: { kind: "done" },
   findings: { kind: "findings", findings: ["a name is wrong", "a test is missing"] },
   nothing_to_fix: { kind: "nothing_to_fix", reason: "the network was down" },
-  asked: { kind: "asked" },
+  asked: { kind: "asked", toolUseId: "toolu_1", question: { text: "Tea?", options: [] } },
   usage_limit: { kind: "usage_limit", resumeAt: NOW + 5 * MINUTE },
   behind: { kind: "behind" },
   merging: { kind: "merging" },

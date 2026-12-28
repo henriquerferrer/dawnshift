@@ -51,10 +51,10 @@ One call of `run`:
 | Resumed with | Claude Code is told |
 |---|---|
 | an answer to the call that waits | nothing; the hook lets that call through with the answer |
-| an answer that the session has already | the question and the answer, and to go on |
+| an answer that the session has already | the question and the answer, and then `message`, or to go on |
 | `message` | the message |
 | neither | to go on |
-| anything, when the session is gone | in a new session: `prompt`, then the answer or `message` |
+| anything, when the session is gone | in a new session: `prompt`, then the answer and `message` |
 
 ## Where each criterion is checked
 

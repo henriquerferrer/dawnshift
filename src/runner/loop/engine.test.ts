@@ -21,6 +21,12 @@ let engine: Engine;
 type Try = { run: Run; ctx: Context; end: (outcome: Outcome) => Promise<void> };
 let tries: Try[];
 
+const asked: Outcome = {
+  kind: "asked",
+  toolUseId: "toolu_1",
+  question: { text: "Tea?", options: [] },
+};
+
 const feature = (id: string, changes: Partial<Feature> = {}): Feature => ({
   id,
   title: `Feature ${id}`,
@@ -382,7 +388,7 @@ test("a stopped run whose pull request merged is merged", async () => {
 
 test("Stop works while the run waits, and asking twice is no error", async () => {
   await start();
-  await last().end({ kind: "asked" });
+  await last().end(asked);
   engine.stop(1);
   engine.stop(1);
   expect(read()?.status).toBe("stopped");
@@ -421,7 +427,7 @@ test("a refresh that fails when a run ends is reported, and the run has ended al
 
 test("a resume that is part of a larger write starts nothing when that write fails", async () => {
   await start();
-  await last().end({ kind: "asked" });
+  await last().end(asked);
   const resume = (fail: boolean) => () =>
     write(db, () => {
       engine.resume(1, "answer");
@@ -450,7 +456,7 @@ test("a run's workspace is removed once it has ended and no stage works in it an
   expect(removed).toEqual([[1, "stopped"]]);
 
   await start();
-  await last().end({ kind: "asked" });
+  await last().end(asked);
   expect(removed.length).toBe(1);
   engine.stop(2);
   await settle();
@@ -472,7 +478,7 @@ test("a workspace that cannot be removed is reported, and the next run can start
     () => Promise.reject(new Error("the disk is gone")),
   );
   await start();
-  await last().end({ kind: "asked" });
+  await last().end(asked);
   engine.stop(1);
   await settle();
   expect(report).toHaveBeenCalledWith("the workspace of run 1 is still there: the disk is gone");
