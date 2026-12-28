@@ -7,7 +7,7 @@ F1.10 fills in the exemplar line.
 **Aesthetic:** a calm, monochrome control room: white ground, near-black ink,
 Inter, hairline borders, and one colour per stage as the only hue.
 **Source:** the "Factory" page of the owner's canvas (claude.ai/artifact/AU6jsg7HEhu8NRxkkSzsaE).
-**Exemplar:** no exemplar yet. F1.10 fills this with `/waiting`.
+**Exemplar:** `/waiting`, the screen that later ones are compared with.
 
 1. **Shell.** Every route mounts `AppShell`: one `h1`, one `main`, and the main
    navigation. Exception: `/pair` has no navigation.

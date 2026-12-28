@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LONGEST_ANSWER } from "./limits.ts";
 
 /** What `GET /api/health` returns. */
 export const Health = z.object({
@@ -94,7 +95,7 @@ export type Question = z.infer<typeof Question>;
 /** The owner's answer: the label of an option, or their own words, which are kept as they are. */
 export const AnswerRequest = z.union([
   z.strictObject({ id: z.int(), option: z.string() }),
-  z.strictObject({ id: z.int(), text: z.string().max(2000).regex(/\S/) }),
+  z.strictObject({ id: z.int(), text: z.string().max(LONGEST_ANSWER).regex(/\S/) }),
 ]);
 export type AnswerRequest = z.infer<typeof AnswerRequest>;
 

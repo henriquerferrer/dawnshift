@@ -1,6 +1,6 @@
 import { Link, useMatches } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { type Entry, screenOf } from "../route-data.ts";
+import { type Entry, PROJECT, screenOf } from "../route-data.ts";
 import { Icon } from "./Icon.tsx";
 import { Retry } from "./screen-states.tsx";
 import { Notice } from "./ui/Notice.tsx";
@@ -15,23 +15,39 @@ type Props = {
   runnerSilent: boolean;
   /** Given when it could not be read whether the runner is silent. Reads it again. */
   onReadRunner?: (() => void) | undefined;
+  /** How many things need the owner, as far as it is known. */
+  waiting?: number | undefined;
+  /** Given when what needs the owner could not be read. Reads it again. */
+  onReadWaiting?: (() => void) | undefined;
   /** The screen. Its title and its place in the navigation come from its route's `staticData`. */
   children: ReactNode;
 };
 
 /** What every screen shares: the heading, the navigation, and word of a lost connection. */
-export function AppShell({ reconnecting, runnerSilent, onReadRunner, children }: Props) {
+export function AppShell({
+  reconnecting,
+  runnerSilent,
+  onReadRunner,
+  waiting = 0,
+  onReadWaiting,
+  children,
+}: Props) {
   const screen = useMatches({ select: screenOf });
   const { title, nav } = screen?.staticData ?? {};
+  // A screen that failed says so itself, with its own Retry.
+  const unread = screen?.status !== "error" && onReadWaiting;
   // Without a connection, what the page knows of the runner is old.
   const trouble = reconnecting
     ? "Reconnecting. What you see may be out of date."
-    : onReadRunner
-      ? "Whether the runner is answering could not be read."
-      : runnerSilent && "The runner is not answering. Nothing moves until it is back.";
+    : unread
+      ? "What waits for you could not be read."
+      : onReadRunner
+        ? "Whether the runner is answering could not be read."
+        : runnerSilent && "The runner is not answering. Nothing moves until it is back.";
+  const readAgain = !reconnecting && (unread || onReadRunner);
   return (
     <div className={nav === "none" ? "" : "wide:pl-sidebar"}>
-      {nav !== "none" && <Navigation current={nav} />}
+      {nav !== "none" && <Navigation current={nav} waiting={waiting} />}
       <main
         className={`mx-auto max-w-column px-gutter pt-5 wide:px-gutter-wide wide:pt-8 ${
           nav === "none" ? "pb-10" : "pb-bar"
@@ -42,9 +58,7 @@ export function AppShell({ reconnecting, runnerSilent, onReadRunner, children }:
         </h1>
         {/* It stays in sight on a long page. */}
         <div className="sticky top-2 z-10 mt-4">
-          <Notice action={!reconnecting && onReadRunner && <Retry onRetry={onReadRunner} />}>
-            {trouble}
-          </Notice>
+          <Notice action={readAgain && <Retry onRetry={readAgain} />}>{trouble}</Notice>
         </div>
         <div className="mt-4 mb-6">{children}</div>
         <ScreenStatus status={screen?.status} />
@@ -63,8 +77,8 @@ function ScreenStatus({ status }: { status: string | undefined }) {
   );
 }
 
-function Navigation({ current }: { current: Entry | undefined }) {
-  const entry = (name: Entry, words: string, icon: string) => ({
+function Navigation({ current, waiting }: { current: Entry | undefined; waiting: number }) {
+  const entry = (name: Entry, words: string, icon: string, count = 0) => ({
     // The router marks a link by its address; this goes by what the screen says of itself.
     "aria-current": name === current ? ("page" as const) : undefined,
     activeOptions: { exact: true },
@@ -76,7 +90,15 @@ function Navigation({ current }: { current: Entry | undefined }) {
     children: (
       <>
         <Icon strokes={icon} />
-        {words}
+        <span className="flex items-center gap-1.5 wide:flex-1 wide:justify-between">
+          {/* The space keeps a screen reader from saying the two as one word. */}
+          {words}{" "}
+          {count > 0 && (
+            <span className="min-w-5 rounded-tag bg-ink px-1 text-center text-small font-semibold text-white tabular-nums">
+              {count}
+            </span>
+          )}
+        </span>
       </>
     ),
   });
@@ -86,10 +108,9 @@ function Navigation({ current }: { current: Entry | undefined }) {
       className="fixed inset-x-0 bottom-0 z-20 flex h-bar border-t border-line bg-white wide:inset-y-0 wide:right-auto wide:h-auto wide:w-sidebar wide:flex-col wide:gap-1 wide:border-t-0 wide:border-r wide:bg-panel wide:px-3 wide:py-5"
     >
       <p className="hidden px-3 pb-4 text-reading font-semibold wide:block">Dawnshift</p>
-      <Link to="/waiting" {...entry("waiting", "Waiting", INBOX)} />
+      <Link to="/waiting" {...entry("waiting", "Waiting", INBOX, waiting)} />
       <Link to="/runs" {...entry("runs", "Runs", RUN)} />
-      {/* A placeholder until F1.14 reads which project there is. */}
-      <Link to="/projects/$id" params={{ id: "1" }} {...entry("project", "Project", FOLDER)} />
+      <Link {...PROJECT} {...entry("project", "Project", FOLDER)} />
     </nav>
   );
 }

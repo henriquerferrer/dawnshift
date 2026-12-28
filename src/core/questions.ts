@@ -3,6 +3,7 @@ import { signal } from "./changes.ts";
 import { clock } from "./clock.ts";
 import { type AnswerRequest, type AnswerResult, Question } from "./contract.ts";
 import { type Db, write } from "./db/open.ts";
+import { UNDO_FOR } from "./limits.ts";
 import type { Run } from "./runs.ts";
 
 type About = Pick<Run, "project_id" | "feature_id" | "feature_title" | "stage">;
@@ -23,9 +24,6 @@ export type OpenQuestion = About & {
 export type StuckRun = About & { id: number; reason: string };
 
 export type Waiting = { questions: OpenQuestion[]; stuck: StuckRun[] };
-
-/** How long the owner can undo an answer. */
-const UNDO_FOR = 10_000;
 
 /** What needs the owner, oldest first. */
 export function readWaiting(db: Db): Waiting {

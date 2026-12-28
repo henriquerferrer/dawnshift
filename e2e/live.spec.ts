@@ -1,5 +1,5 @@
-// The page stays open in these tests. What it shows changes because the app told it so. The one
-// thing it shows that can change yet is whether the runner answers.
+// The page stays open in these tests. What it shows changes because the app told it so. They
+// watch whether the runner answers; e2e/waiting.spec.ts does it with questions.
 import { once } from "node:events";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";

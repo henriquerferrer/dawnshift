@@ -8,6 +8,10 @@ const KINDS = {
 const OFF =
   "disabled:cursor-default disabled:border-line disabled:bg-panel disabled:text-muted aria-disabled:cursor-default aria-disabled:border-line aria-disabled:bg-panel aria-disabled:text-muted";
 
+/** The look of a button, for a link that stands where a button would. */
+export const buttonLook = (kind: keyof typeof KINDS): string =>
+  `inline-flex cursor-pointer items-center justify-center gap-2 rounded-control border px-4.5 py-2 ${KINDS[kind]}`;
+
 type Props = Omit<ComponentProps<"button">, "className" | "style" | "aria-disabled"> & {
   /** `main` is the one main action of a screen. */
   kind?: keyof typeof KINDS;
@@ -23,7 +27,7 @@ export function Button({ kind = "other", busy = false, type = "button", onClick,
       aria-disabled={busy || undefined}
       // Without its default, a busy submit button does not send its form again.
       onClick={busy ? (event) => event.preventDefault() : onClick}
-      className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-control border px-4.5 py-2 ${KINDS[kind]} ${OFF}`}
+      className={`${buttonLook(kind)} ${OFF}`}
     />
   );
 }
