@@ -11,6 +11,7 @@ import {
   next,
   type Outcome,
   resume,
+  Stuck,
   stop,
   type Why,
 } from "./machine.ts";
@@ -41,7 +42,7 @@ export type Context = {
 };
 
 /**
- * Does the work of a stage. A throw counts as `failed`. After `merging`, the `merge` stage is tried
+ * Does the work of a stage. A throw counts as `failed`, and a throw of `Stuck` as `stuck`. After `merging`, the `merge` stage is tried
  * again at once, so it does its own waiting between two questions to GitHub.
  */
 export type StageRunner = (run: Run, ctx: Context) => Promise<Outcome>;
@@ -152,7 +153,7 @@ export class Engine {
       outcome = await this.#stages[run.stage](run, this.#context(run.id, controller.signal));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      outcome = { kind: "failed", reason };
+      outcome = { kind: error instanceof Stuck ? "stuck" : "failed", reason };
     }
     this.#tries.delete(run.id);
     // What the stage left behind must not save over what comes next.

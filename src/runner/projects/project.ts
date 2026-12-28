@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
+import { hostProblem } from "../container/gate.ts";
 
 const Project = z.object({
   /** Names the project in addresses and folders. */
@@ -15,7 +16,12 @@ const Project = z.object({
   /** Dawnshift's own clone. In the file, the path is relative to the data folder. */
   checkout: z.string().min(1),
   /** The hosts that the project's agents may reach. */
-  allowedHosts: z.array(z.string()),
+  allowedHosts: z.array(
+    z.string().superRefine((host, context) => {
+      const message = hostProblem(host);
+      if (message) context.addIssue({ code: "custom", message });
+    }),
+  ),
 });
 export type Project = z.infer<typeof Project>;
 

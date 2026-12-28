@@ -10,6 +10,7 @@ import { type Db, openDb, write } from "../../core/db/open.ts";
 import { readFeatures } from "../../core/features.ts";
 import { type Run, readRun } from "../../core/runs.ts";
 import { databasePath } from "../../core/settings.ts";
+import { buildImage } from "../container/docker.ts";
 import { Fixture, item } from "../projects/fixture.ts";
 import { createWorkspace } from "../workspace/folders.ts";
 import type { Outcome } from "./machine.ts";
@@ -182,7 +183,37 @@ test("a Stop that was sent while no runner was there comes before any work", asy
   expect(status()).toBe("stopped");
 }, 120_000);
 
+test("Dawnshift's own runner starts nothing without a container that is closed", async () => {
+  runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir },
+    stdio: "ignore",
+  });
+  expect(await command("start", start("F1.1"))).toEqual({
+    ok: false,
+    reason: expect.stringMatching(
+      /^the container for the builder cannot be used: there is no Claude/,
+    ),
+  });
+  await kill();
+  runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir, DOCKER_HOST: "unix:///nowhere.sock" },
+    stdio: "ignore",
+  });
+  writeFileSync(join(fixture.dir, "claude-token"), "made up");
+  expect(await command("start", start("F1.1"))).toEqual({
+    ok: false,
+    reason: expect.stringContaining("Docker is not running"),
+  });
+  expect(readRun(db, 1)).toBeUndefined();
+}, 120_000);
+
 test("Dawnshift's own runner takes the commands, and says that it cannot build yet", async () => {
+  await buildImage();
+  writeFileSync(join(fixture.dir, "claude-token"), "made-up");
+  writeFileSync(
+    join(fixture.dir, "settings.json"),
+    JSON.stringify({ workDir: join(fixture.root, "work") }),
+  );
   runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
     env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir },
     stdio: "ignore",
@@ -194,7 +225,7 @@ test("Dawnshift's own runner takes the commands, and says that it cannot build y
   expect(await command("stop", { id: 1 })).toEqual({ ok: true, result: null });
   expect(status()).toBe("stopped");
   expect(await command("stop", { id: "1" })).toMatchObject({ ok: false });
-}, 120_000);
+}, 900_000);
 
 test("the workspace of a run that ended goes, also when the runner was killed first; an open run's stays", async () => {
   const workDir = join(fixture.root, "work");
