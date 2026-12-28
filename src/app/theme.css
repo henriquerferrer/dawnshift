@@ -1,0 +1,110 @@
+/*
+ * The Factory look: the one file that holds raw values (scripts/check-ui-values.ts sees to it).
+ * Tailwind's own theme is left out, so a colour or text size that is not named here does not exist.
+ */
+@layer theme, base, components, utilities;
+@import "@fontsource-variable/inter/wght.css";
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source ".";
+@source "../routes";
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --default-font-family: var(--font-sans);
+
+  --color-white: #ffffff;
+  --color-ink: #0a0a0a;
+  --color-body: #3f3f46;
+  --color-muted: #52525b;
+  --color-line: #e9e9ec;
+  --color-control-line: #dcdce0;
+  /* A text field has only its edge to show where it is: 3 to 1 or more on white and on panel. */
+  --color-field-line: #85858d;
+  --color-panel: #f4f4f5;
+
+  --color-build: #1d4ed8;
+  --color-build-soft: #e6eeff;
+  --color-review: #a21463;
+  --color-review-soft: #fce6f2;
+  --color-checks: #8a4b06;
+  --color-checks-soft: #fdf0d3;
+  --color-done: #166534;
+  --color-done-soft: #e4f5ea;
+  --color-needs-you: #7a4300;
+  --color-needs-you-soft: #fff4d6;
+
+  /* 26, 22, 16, 15 and 13px, in rem so that they follow the reader's own text size. */
+  --text-title: 1.625rem;
+  --text-title--line-height: 1.2;
+  --text-title--letter-spacing: -0.025em;
+  --text-title--font-weight: 700;
+  --text-heading: 1.375rem;
+  --text-heading--line-height: 1.22;
+  --text-heading--letter-spacing: -0.02em;
+  --text-heading--font-weight: 600;
+  --text-reading: 1rem;
+  --text-reading--line-height: 1.5;
+  --text-control: 0.9375rem;
+  --text-control--line-height: 1.35;
+  --text-small: 0.8125rem;
+  --text-small--line-height: 1.4;
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* `p-4` and the like: steps of 4px. */
+  --spacing: 0.25rem;
+  /* Gutters: 20px on phones, 28px from 900px. */
+  --spacing-gutter: 1.25rem;
+  --spacing-gutter-wide: 1.75rem;
+  /* Heights of what can be pressed: the main action, and any other. */
+  --spacing-control-main: 52px;
+  --spacing-control: 48px;
+  /* The navigation: the height of the bar below 900px, the width of the sidebar from there on. */
+  --spacing-bar: 68px;
+  --spacing-sidebar: 220px;
+  /* Room for the shell's notice where it sticks to the top: its longest words, with Retry, at 320px. */
+  --spacing-notice: 7.5rem;
+
+  /* The reading column, and a dialog. */
+  --container-column: 40rem;
+  --container-dialog: 25rem;
+  --breakpoint-wide: 900px;
+
+  --radius-tag: 7px;
+  --radius-icon: 8px;
+  --radius-control: 11px;
+  --radius-card: 12px;
+
+  --animate-wait: wait 1.6s ease-in-out infinite;
+  @keyframes wait {
+    50% {
+      opacity: 0.5;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    /* A control reached with Tab is scrolled clear of the notice and of the bar, its outline too. */
+    scroll-padding-top: var(--spacing-notice);
+
+    @variant max-wide {
+      scroll-padding-bottom: calc(var(--spacing-bar) + 2 * var(--spacing));
+    }
+  }
+
+  body {
+    background: var(--color-white);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+}

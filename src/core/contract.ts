@@ -8,6 +8,21 @@ export const Health = z.object({
 });
 export type Health = z.infer<typeof Health>;
 
+/** Where a run is in the loop. The design note's vocabulary. */
+export const Stage = z.enum(["build", "review", "fix", "publish", "checks", "merge"]);
+export type Stage = z.infer<typeof Stage>;
+
+/** How a run is doing. `stopped` and `merged` are the end of it. */
+export const Status = z.enum([
+  "running",
+  "waiting_answer",
+  "waiting_usage",
+  "stuck",
+  "stopped",
+  "merged",
+]);
+export type Status = z.infer<typeof Status>;
+
 /** What a signal can be about. `command`: the runner answered one. `alerts`: a subscription came or went. */
 export const Topic = z.enum(["project", "run", "question", "command", "alerts", "runner"]);
 export type Topic = z.infer<typeof Topic>;
@@ -34,3 +49,19 @@ export const Feature = z.object({
   body: z.string(),
 });
 export type Feature = z.infer<typeof Feature>;
+
+/** What a device sends to be paired. */
+export const PairRequest = z.object({
+  code: z.string().max(100),
+  /** Shown in a terminal by `dawnshift devices`, where a control character could do harm. */
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .regex(/^\P{Cc}*$/u),
+});
+export type PairRequest = z.infer<typeof PairRequest>;
+
+/** Why a code did not pair a device. A used, a wrong and an old code are all `wrong_code`. */
+export type PairRefusal = "wrong_code" | "too_many_tries";

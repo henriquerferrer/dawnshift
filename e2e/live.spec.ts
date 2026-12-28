@@ -1,15 +1,19 @@
-// The page stays open in these tests. What it shows changes because the app told it so.
+// The page stays open in these tests. What it shows changes because the app told it so. The one
+// thing it shows that can change yet is whether the runner answers.
 import { once } from "node:events";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { sendCommand } from "../src/core/commands.ts";
-import { type Db, openDb } from "../src/core/db/open.ts";
+import { signal } from "../src/core/changes.ts";
+import { readAnswer, sendCommand } from "../src/core/commands.ts";
+import type { Signal } from "../src/core/contract.ts";
+import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { type App, test as base } from "./app.ts";
+import { runnerAnswers, runnerIsSilent } from "./seed.ts";
 
 const test = base.extend<{ db: Db }>({
-  /** The app's database, for sending commands. No screen sends one yet. */
+  /** The app's database, for doing what the runner does, and sending commands: no screen does yet. */
   db: async ({ app }, use) => {
     const db = openDb(join(app.dataDir, "dawnshift.db"), "normal");
     await use(db);
@@ -20,12 +24,22 @@ const test = base.extend<{ db: Db }>({
 test.describe.configure({ mode: "parallel" });
 
 const notice = (page: Page) => page.getByText("The runner is not answering.");
-/** The runner knows no commands yet, so it refuses each one by name. */
-const answer = (page: Page, kind: string) =>
-  page.getByText(`refused: the runner does not know the command ${kind}`);
 
-/** Opens the page and returns a check that it was not loaded again since. */
+/**
+ * Opens the page and returns a check that it was not loaded again since. The page keeps what its
+ * stream brings, for `hears`.
+ */
 async function openPage(page: Page, url: string): Promise<() => Promise<void>> {
+  await page.addInitScript(() => {
+    const signals: unknown[] = [];
+    Object.assign(window, { signals });
+    window.EventSource = class extends EventSource {
+      constructor(address: string | URL) {
+        super(address);
+        this.addEventListener("message", ({ data }) => signals.push(JSON.parse(data)));
+      }
+    };
+  });
   const streaming = page.waitForResponse("**/api/events");
   await page.goto(url);
   expect((await streaming).status()).toBe(200);
@@ -35,7 +49,19 @@ async function openPage(page: Page, url: string): Promise<() => Promise<void>> {
   };
 }
 
-test("shows a command's answer, and a notice while the runner is dead", async ({
+/** Waits for a signal to arrive on the page's own stream. */
+const hears = (page: Page, signal: Signal) =>
+  expect
+    .poll(() => page.evaluate(() => (window as unknown as { signals: unknown[] }).signals))
+    .toContainEqual(signal);
+
+/** Saves a change that only the signal itself tells of, unlike the runner's silence. */
+function change(db: Db, id: string): Signal {
+  write(db, () => signal(db, "question", id));
+  return { topic: "question", id };
+}
+
+test("hears that a command was answered, and shows a notice while the runner is dead", async ({
   app,
   db,
   page,
@@ -46,12 +72,13 @@ test("shows a command's answer, and a notice while the runner is dead", async ({
   const notReloaded = await openPage(page, app.url);
   await expect(notice(page)).toBeHidden();
 
-  sendCommand(db, "dance");
-  await expect(answer(page, "dance")).toBeVisible();
+  const id = sendCommand(db, "dance");
+  await hears(page, { topic: "command", id: String(id) });
+  expect(readAnswer(db, id)).toMatchObject({ ok: false });
 
   await app.killRunner();
   await expect(notice(page)).toBeVisible({ timeout: 45_000 });
-  await expect(answer(page, "dance")).toBeVisible();
+  await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
   await app.startRunner();
   await expect(notice(page)).toBeHidden();
   await notReloaded();
@@ -63,12 +90,13 @@ test("shows a change made after the stream was idle for a minute", async ({ app,
   page.on("request", (sent) => {
     if (sent.url().endsWith("/api/events")) streams++;
   });
-  await app.startRunner();
   await app.start();
   const notReloaded = await openPage(page, app.url);
+  await expect(notice(page)).toBeVisible();
   await page.waitForTimeout(62_000);
-  sendCommand(db, "dance");
-  await expect(answer(page, "dance")).toBeVisible();
+  await hears(page, change(db, "after the minute"));
+  runnerAnswers(db);
+  await expect(notice(page)).toBeHidden();
   expect(streams).toBe(1);
   await notReloaded();
 });
@@ -78,7 +106,7 @@ test("shows a change made between rendering the page and opening the stream", as
   db,
   page,
 }) => {
-  await app.startRunner();
+  runnerAnswers(db);
   await app.start();
   let letStreamOpen = () => {};
   const held = new Promise<void>((resolve) => {
@@ -102,15 +130,12 @@ test("shows a change made between rendering the page and opening the stream", as
   });
   await page.goto(app.url);
   await streamAsked;
-  const id = sendCommand(db, "dance");
-  await expect
-    .poll(() => db.prepare("SELECT answered_at FROM commands WHERE id = ?").pluck().get(id))
-    .not.toBeNull();
+  runnerIsSilent(db);
   await page.waitForTimeout(1000);
-  await expect(answer(page, "dance")).toBeHidden();
+  await expect(notice(page)).toBeHidden();
   expect(reads).toEqual([]);
   letStreamOpen();
-  await expect(answer(page, "dance")).toBeVisible();
+  await expect(notice(page)).toBeVisible();
 });
 
 /** Passes requests on to the app, and answers 502 while it is down, as `tailscale serve` does. */
@@ -143,22 +168,26 @@ test("reconnects by itself when the app is back, and shows what changed meanwhil
   page,
 }) => {
   test.setTimeout(60_000);
-  await app.startRunner();
-  await app.start();
+  runnerAnswers(db);
   const proxy = await startProxy(app);
+  // As with `tailscale serve`, the browser knows the app by the proxy's address.
+  app.setOrigin(proxy.url);
+  await app.start();
   try {
     const notReloaded = await openPage(page, proxy.url);
     await app.kill();
     await expect
       .poll(() => proxy.refused.filter((url) => url === "/api/events").length, { timeout: 20_000 })
       .toBeGreaterThan(1);
-    sendCommand(db, "dance");
+    await expect(page.getByText("Reconnecting.")).toBeVisible();
+    runnerIsSilent(db);
     await app.start();
-    await expect(answer(page, "dance")).toBeVisible({ timeout: 15_000 });
+    await expect(notice(page)).toBeVisible({ timeout: 15_000 });
 
     // The stream works again too.
-    sendCommand(db, "sing");
-    await expect(answer(page, "sing")).toBeVisible();
+    await hears(page, change(db, "after the break"));
+    runnerAnswers(db);
+    await expect(notice(page)).toBeHidden();
     await notReloaded();
   } finally {
     proxy.server.closeAllConnections();

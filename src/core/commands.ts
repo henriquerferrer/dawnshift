@@ -32,19 +32,6 @@ export function readAnswer(db: Db, id: number): CommandAnswer | undefined {
   return typeof answer === "string" ? CommandAnswer.parse(JSON.parse(answer)) : undefined;
 }
 
-/** The command the runner answered last. */
-export function latestAnswer(
-  db: Db,
-): { id: number; kind: string; answer: CommandAnswer } | undefined {
-  const row = db
-    .prepare<[], { id: number; kind: string; answer: string }>(
-      `SELECT id, kind, answer FROM commands WHERE answered_at IS NOT NULL
-       ORDER BY answered_at DESC, id DESC LIMIT 1`,
-    )
-    .get();
-  return row && { ...row, answer: CommandAnswer.parse(JSON.parse(row.answer)) };
-}
-
 /** For the runner: takes the oldest open command, after refusing those that waited too long. */
 export function claimCommand(db: Db): Command | undefined {
   return write(db, () => {

@@ -9,6 +9,7 @@ default: lint typecheck
 
 lint:
     pnpm exec biome ci .
+    node scripts/check-ui-values.ts
 
 typecheck:
     pnpm exec tsc --noEmit
@@ -34,6 +35,10 @@ dev:
     # Vite stops when its input ends, and a background job gets an empty one unless told otherwise.
     pnpm exec vite dev <&0 &
     wait $!
+
+# Each shared control in each of its states, for development. Not part of the app.
+gallery:
+    pnpm exec vite dev --config vite.gallery.config.ts
 
 # Builds the app into .output/, with the package version and commit it reports.
 build:

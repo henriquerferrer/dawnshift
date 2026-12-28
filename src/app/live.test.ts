@@ -34,6 +34,7 @@ class Source {
 const SCREENS = ["alerts", "command", "project", "run", "runner", "waiting"] as const;
 let client: QueryClient;
 let stop: () => void;
+let connection: boolean[];
 let reads: string[];
 let unsubscribe: (() => void)[];
 
@@ -54,7 +55,8 @@ beforeEach(async () => {
   );
   await vi.advanceTimersByTimeAsync(0);
   reads = [];
-  stop = followChanges(client);
+  connection = [];
+  stop = followChanges(client, (connected) => connection.push(connected));
 });
 
 afterEach(() => {
@@ -106,6 +108,14 @@ test("makes a new stream, after a pause, when the browser has given up", async (
   }
   source().open();
   expect(await readAgain()).toEqual([...SCREENS]);
+});
+
+test("says when the connection is lost, and when it is there again", () => {
+  source().open();
+  source().fail(0);
+  source().open();
+  source().fail(2);
+  expect(connection).toEqual([true, false, true, false]);
 });
 
 test("after it is stopped nothing happens any more", async () => {

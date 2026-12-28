@@ -13,7 +13,7 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node", "vite/client"]
   },
   "include": ["src", "test", "e2e", "scripts", "*.config.ts"]
 }

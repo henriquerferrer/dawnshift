@@ -2,7 +2,7 @@
 
 The item file `roadmap/F1.5.md` is the spec; this note adds what it leaves open.
 
-## Data model (migration 3)
+## Data model (migration 4)
 
 `features (project_id, list, read_at, reason)`, one row for each project. `list` is the last list
 that could be read, as JSON, and `read_at` when that was. `reason` says why the latest try failed

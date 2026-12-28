@@ -1,31 +1,70 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  HeadContent,
+  Outlet,
+  Scripts,
+  useMatches,
+  useRouter,
+} from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { AppShell } from "../app/components/AppShell.tsx";
+import { runnerQuery } from "../app/functions/status.ts";
 import { followChanges } from "../app/live.ts";
+import { screenOf } from "../app/route-data.ts";
+import theme from "../app/theme.css?url";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  head: () => ({
+  // What an address without a route shows. The routes below say this for themselves.
+  staticData: { kind: "page", title: "Page not found" },
+  // A failure here must not take every screen with it: the shell keeps what it last knew.
+  loader: ({ context: { queryClient } }) => queryClient.query(runnerQuery).catch(() => {}),
+  // Signals keep it up to date from here on.
+  staleTime: Number.POSITIVE_INFINITY,
+  head: ({ matches }) => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Dawnshift" },
+      { title: `${screenOf(matches)?.staticData.title} · Dawnshift` },
     ],
-    // An empty icon: without one Chrome asks for /favicon.ico and reports the 404 as an error.
-    links: [{ rel: "icon", href: "data:," }],
+    links: [
+      { rel: "stylesheet", href: theme },
+      // An empty icon: without one Chrome asks for /favicon.ico and reports the 404 as an error.
+      { rel: "icon", href: "data:," },
+    ],
   }),
   component: Root,
 });
 
 function Root() {
   const queryClient = useQueryClient();
-  useEffect(() => followChanges(queryClient), [queryClient]);
+  const router = useRouter();
+  // A device on /pair, the one page without navigation, may not read anything yet.
+  const inside = useMatches({ select: (matches) => screenOf(matches)?.staticData.nav !== "none" });
+  const { data: runner, isError, refetch } = useQuery({ ...runnerQuery, enabled: inside });
+  const [connected, setConnected] = useState(true);
+  useEffect(() => {
+    if (!inside) return;
+    return followChanges(queryClient, (now) => {
+      setConnected(now);
+      // The queries are read again anyway, but a screen that failed has none to follow.
+      const failed = ({ status }: { status: string }) => status === "error";
+      if (now && router.state.matches.some(failed)) void router.invalidate({ filter: failed });
+    });
+  }, [inside, queryClient, router]);
   return (
     <html lang="en">
       <head>
         <HeadContent />
       </head>
       <body>
-        <Outlet />
+        <AppShell
+          reconnecting={!connected}
+          runnerSilent={inside && runner?.alive === false}
+          onReadRunner={inside && isError ? () => void refetch() : undefined}
+        >
+          <Outlet />
+        </AppShell>
         <Scripts />
       </body>
     </html>
