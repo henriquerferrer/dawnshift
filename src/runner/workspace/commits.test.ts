@@ -154,6 +154,24 @@ test("a git that was killed while it wrote to `in` is no obstacle", async () => 
   expect(readdirSync(fixture.in("in")).sort()).toEqual(["review.diff", "run.bundle"]);
 });
 
+test("links in `in` are replaced, and what they lead to is left alone", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  await take();
+  const review = createReview(fixture.dir, aRun());
+  const outside = join(fixture.root, "outside");
+  const names = ["run.bundle", "review.diff", "review.diff.new"];
+  for (const name of names) {
+    put(outside, { [name]: "keep" });
+    rmSync(fixture.in("in", name), { force: true });
+    symlinkSync(join(outside, name), fixture.in("in", name));
+  }
+  await send(review);
+  for (const name of names) expect(readFileSync(join(outside, name), "utf8"), name).toBe("keep");
+  expect(readFileSync(fixture.in("in/review.diff"), "utf8")).toContain("+one\n");
+  expect(readFileSync(fixture.in(review, "repo/a.txt"), "utf8")).toBe("one\n");
+});
+
 test("a review whose folder was used before is refused", async () => {
   await send();
   const name = createReview(fixture.dir, aRun());

@@ -155,6 +155,23 @@ test("the folder of another run with the same number is neither used nor removed
   expect(existsSync(fixture.in("build/repo/new.txt"))).toBe(true);
 });
 
+test("a runner that was killed before it noted whose the folder is leaves no obstacle", async () => {
+  put(fixture.in(), { owner: "" });
+  expect(create()).toBe(fixture.in());
+  expect(() => create(aRun({ started_at: 5000 }))).toThrow("belongs to another run");
+  await remove();
+  put(fixture.in(), { owner: "" });
+  await remove();
+  expect(existsSync(fixture.in())).toBe(false);
+});
+
+test("a folder with work in it and no word of whose it is, is neither used nor removed", async () => {
+  put(fixture.in(), { owner: "", "build/repo/new.txt": "not committed" });
+  expect(() => create()).toThrow("belongs to another run");
+  await expect(remove()).rejects.toThrow("belongs to another run");
+  expect(existsSync(fixture.in("build/repo/new.txt"))).toBe(true);
+});
+
 test("removing follows no link out of the workspace", async () => {
   create();
   review();
@@ -200,6 +217,12 @@ test("removing twice, or a run that has no folders, does nothing", async () => {
   create();
   await remove();
   await remove(merged());
+  expect(existsSync(fixture.in())).toBe(false);
+});
+
+test("removing again while the first removal is at work does nothing either", async () => {
+  create();
+  await Promise.all([remove(), remove(), remove()]);
   expect(existsSync(fixture.in())).toBe(false);
 });
 

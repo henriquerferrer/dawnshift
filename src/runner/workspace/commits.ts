@@ -66,12 +66,13 @@ export async function sendIn(
       await git(project, "branch", "--no-track", branch, defaultBranch);
     }
     const bundle = join(target, "run.bundle");
-    // Left by a git that was killed.
-    rmSync(`${bundle}.lock`, { force: true });
+    const diff = join(target, "review.diff");
+    // Left by a git that was killed. And git writes through a link that has the place of its file.
+    for (const path of [bundle, `${bundle}.lock`, `${diff}.new`]) rmSync(path, { force: true });
     const refs = [branch, defaultBranch].map((name) => `refs/heads/${name}`);
     await git(project, "bundle", "create", "--quiet", bundle, ...refs);
     const commit = await commitOf(project, branch);
-    if (folder !== "build") await writeDiff(project, commit, join(target, "review.diff"));
+    if (folder !== "build") await writeDiff(project, commit, diff);
     return commit;
   });
   await runInside(inside, run, folder, folder === "build" ? UPDATE : CLONE);

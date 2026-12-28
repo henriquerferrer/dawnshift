@@ -70,11 +70,20 @@ function createThree(folder: string): void {
   for (const name of ["repo", "home", "cache"]) ensureFolder(join(folder, name));
 }
 
+let lastRemoval: Promise<unknown> = Promise.resolve();
+
 /**
  * Removes the folders and the local branch of a run that ended. The commits of a stopped run are
- * kept as a bundle in the data folder.
+ * kept as a bundle in the data folder. One removal waits for the other, because two of the same
+ * folder would fail on what is gone already.
  */
-export async function removeWorkspace(dir: string, run: Run): Promise<void> {
+export function removeWorkspace(dir: string, run: Run): Promise<void> {
+  const removal = lastRemoval.then(() => removeNow(dir, run));
+  lastRemoval = removal.catch(() => {});
+  return removal;
+}
+
+async function removeNow(dir: string, run: Run): Promise<void> {
   if (run.ended_at === null) throw new Error(`run ${run.id} is still open`);
   const project = projectOf(dir, run);
   const folder = join(projectFolder(dir, project), `run-${run.id}`);
@@ -158,8 +167,11 @@ const OWNER = "owner";
 function claim(folder: string, run: Run): void {
   const note = join(folder, OWNER);
   const mark = `run ${run.id}, started at ${run.started_at}\n`;
-  if (readdirSync(folder).length === 0) writeFileSync(note, mark);
-  else if (!existsSync(note) || readFileSync(note, "utf8") !== mark) {
+  const noted = existsSync(note) ? readFileSync(note, "utf8") : "";
+  if (noted === mark) return;
+  // A runner that was killed while it wrote the note leaves it empty, and nothing beside it.
+  if (noted !== "" || readdirSync(folder).some((name) => name !== OWNER)) {
     throw new Error(`${folder} belongs to another run`);
   }
+  writeFileSync(note, mark);
 }
