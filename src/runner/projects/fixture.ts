@@ -102,22 +102,32 @@ Do it.
   return { [`roadmap/${id}.md`]: text };
 }
 
-/** A record of a clean audit, as sweap writes it. */
-export function auditRecord(milestone: string, base: string, head: string): Record<string, string> {
+/** A record of a clean audit, as sweap writes it, unless `header` spoils it. */
+export function auditRecord(
+  milestone: string,
+  base: string,
+  head: string,
+  header: Record<string, string> = {},
+): Record<string, string> {
+  const keys = {
+    sweap_format: "1",
+    milestone,
+    range_base: base,
+    range_head: head,
+    lens_mode: "default",
+    lenses: "[correctness]",
+    finders_reporting: "1",
+    raw: "0",
+    refuted: "0",
+    confirmed: "0",
+    workflow_run: "wf_example",
+    journal_sha256: "0123abcd",
+    ...header,
+  };
+  const lines = Object.entries(keys).map(([key, value]) => `${key}: ${value}`);
   return {
     [`roadmap/audits/${milestone}.md`]: `---
-sweap_format: 1
-milestone: ${milestone}
-range_base: ${base}
-range_head: ${head}
-lens_mode: default
-lenses: [correctness]
-finders_reporting: 1
-raw: 0
-refuted: 0
-confirmed: 0
-workflow_run: wf_example
-journal_sha256: 0123abcd
+${lines.join("\n")}
 ---
 
 # ${milestone} audit

@@ -134,6 +134,14 @@ test("after a milestone with a valid audit record, the next one's first feature 
   ]);
 });
 
+// Sweap asks for the screens' part of an audit only of a record that is not on the branch yet.
+test("a record on the default branch may leave out the audit of the screens", async () => {
+  const start = fixture.commit(item("F1.1", { "review-dimensions": "[ui]" }));
+  const end = fixture.commit(item("F1.1", { status: "done", "review-dimensions": "[ui]" }));
+  fixture.commit({ ...auditRecord("F1", start, end), ...item("F2.1") });
+  expect(await list()).toContainEqual(["F2.1", "ready", null]);
+});
+
 test("with an audit missing or not valid, nothing is ready", async () => {
   const features = { ...item("F2.1"), ...item("F2.2", { depends_on: "[F2.1]" }) };
   const expected = [
@@ -341,6 +349,36 @@ test("runs none of the project's own scripts", async () => {
   spawnSync(join(checkout, "audit-gate.sh"));
   expect(existsSync(ran), "the scripts could have run").toBe(true);
 });
+
+// Bash runs a command that stands in a text it takes for a number.
+test.each(["raw", "refuted", "confirmed", "ui.raw", "ui.refuted", "ui.confirmed"])(
+  "does not run a command that an audit record has for its count %s",
+  async (count) => {
+    const ran = join(fixture.root, "ran");
+    const axis = {
+      axes: "[ui]",
+      "ui.lens_mode": "default",
+      "ui.lenses": "[layout]",
+      "ui.raw": "0",
+      "ui.refuted": "0",
+      "ui.confirmed": "0",
+      "ui.workflow_run": "wf_example",
+      "ui.journal_sha256": "0123abcd",
+    };
+    const start = fixture.commit(item("F1.1"));
+    const end = fixture.commit(item("F1.1", { status: "done" }));
+    fixture.commit({ ...auditRecord("F1", start, end, axis), ...item("F2.1") });
+    expect(await list()).toContainEqual(["F2.1", "ready", null]);
+
+    const command = { [count]: `BASH_VERSINFO[$(touch ${ran})]` };
+    fixture.commit(auditRecord("F1", start, end, { ...axis, ...command }));
+    expect(await list()).toEqual([
+      ["F1.1", "done", null],
+      ["F2.1", "not_ready", "needs its milestone audit first"],
+    ]);
+    expect(existsSync(ran)).toBe(false);
+  },
+);
 
 test("the scripts get none of the runner's logins", () => {
   vi.stubEnv("GH_TOKEN", "a login");

@@ -8,3 +8,6 @@
 - [x] `getProject` and its query
 - [x] Break the rules once and see their tests fail
 - [x] Compare with `sweap-frontier` on the real Caduceus
+- [x] Merge main, whose migration 3 is another one
+- [x] A test with a command in an audit record's counts, then the scripts from a fixed sweap
+- [x] Compare with `sweap-frontier` again

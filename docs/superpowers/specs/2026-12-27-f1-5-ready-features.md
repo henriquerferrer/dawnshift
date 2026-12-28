@@ -27,7 +27,7 @@ a list nor a reason. The runner writes it; the app reads it.
 
 | Criterion | Test |
 |---|---|
-| reasons, order, the lint, audits, hand-offs, hostile scripts, links | `src/runner/projects/features.test.ts` |
+| reasons, order, the lint, audits, hand-offs, hostile scripts, commands in an audit record, links | `src/runner/projects/features.test.ts` |
 | the clone is right again, taking turns, a failing fetch, settings from outside | `src/runner/projects/checkout.test.ts` |
 | when a save signals; the last list, its time and the reason | `src/core/features.test.ts` |
 | the same with real fetches; at start, every ten minutes, on a command | `src/runner/projects/refresh.test.ts` |
