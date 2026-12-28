@@ -29,12 +29,12 @@ export function listFeatures(project: Project): Promise<Feature[]> {
     const strays = await findStrays(project, dir);
     const obstacle = await findObstacle(project, items, strays);
     const malformed = await lint(project, items, strays);
+    const isDone = (item: Item) => item.keys.get("status") === "done" && !malformed.has(item);
     return items.map((item) => {
-      const isDone = item.keys.get("status") === "done" && !malformed.has(item);
-      const reason = isDone
+      const reason = isDone(item)
         ? null
-        : (obstacle ?? malformed.get(item) ?? ownReason(item) ?? waitsFor(item, items));
-      const group = isDone ? "done" : reason === null ? "ready" : "not_ready";
+        : (obstacle ?? malformed.get(item) ?? ownReason(item) ?? waitsFor(item, items, isDone));
+      const group = isDone(item) ? "done" : reason === null ? "ready" : "not_ready";
       const { id, body } = item;
       return { id, title: item.keys.get("title") || id, group, reason, body };
     });
@@ -66,7 +66,8 @@ async function readItems(project: Project, dir: string): Promise<Item[]> {
   }
   const items: Item[] = [];
   for (const entry of listing.split("\0")) {
-    const [, mode, type, id] = /^(\d+) (\w+) \w+\t(.*\..*)\.md$/s.exec(entry) ?? [];
+    // Hidden files are left out, as in sweap.
+    const [, mode, type, id] = /^(\d+) (\w+) \w+\t([^.].*\..*)\.md$/s.exec(entry) ?? [];
     if (id === undefined || type !== "blob") continue;
     const path = `${dir}${id}.md`;
     const body = await readFile(join(project.checkout, path), "utf8");
@@ -75,17 +76,31 @@ async function readItems(project: Project, dir: string): Promise<Item[]> {
   return items;
 }
 
-/** The keys between the two `---` lines at the top. The first of two equal keys counts, as in sweap. */
+/**
+ * The keys in the header, read as sweap's scripts read them: what they see and this does not would
+ * be missing from the reasons. So a header without an end goes on to the end of the file, and the
+ * first of two equal keys counts.
+ */
 function header(text: string): Map<string, string> {
   const keys = new Map<string, string>();
-  const [first, ...lines] = text.split(/\r?\n/);
-  const end = lines.indexOf("---");
-  if (first !== "---" || end === -1) return keys;
-  for (const line of lines.slice(0, end)) {
-    const [, key, value] = /^([\w-]+):(.*)$/.exec(line) ?? [];
-    if (key !== undefined && value !== undefined && !keys.has(key)) keys.set(key, value.trim());
+  // Some versions of awk drop a zero byte, and others end the line there.
+  const [first, ...lines] = text
+    .replaceAll("\0", "")
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""));
+  if (first !== "---") return keys;
+  for (const line of lines) {
+    if (line === "---") break;
+    const [, key, value] = /^([\w-]+):(.*)$/s.exec(line) ?? [];
+    if (key !== undefined && value !== undefined && !keys.has(key)) keys.set(key, trim(value));
   }
   return keys;
+}
+
+/** Drops the blanks around a text that are blanks to the scripts too, unlike a no-break space. */
+function trim(text: string): string {
+  // The look behind keeps a long row of blanks inside the text from being tried at each blank.
+  return text.replace(/^[ \t\v\f\r]+|(?<![ \t\v\f\r])[ \t\v\f\r]+$/g, "");
 }
 
 /** Follow-ups first, then by the numbers in the id, as `compareItems` does in sweap. */
@@ -148,13 +163,16 @@ function strayReason(path: string): string {
   return `${path} names a file outside its folder, so milestone audits cannot be checked`;
 }
 
-/** The lint's reasons, for the items that fail it. It does not run on the strays. */
+/**
+ * The lint's reasons, for the items that fail it. It does not run on the strays. When one cannot
+ * run, this ends after the others that had started, so that none is left for the next turn.
+ */
 async function lint(project: Project, items: Item[], strays: string[]): Promise<Map<Item, string>> {
   const malformed = new Map<Item, string>();
   const script = join(HOOKS, "roadmap-lint.sh");
-  const waiting = items.values();
+  const queue = [...items];
   const work = async () => {
-    for (const item of waiting) {
+    for (let item = queue.shift(); item; item = queue.shift()) {
       if (strays.includes(item.path)) {
         malformed.set(item, strayReason(item.path));
         continue;
@@ -168,7 +186,14 @@ async function lint(project: Project, items: Item[], strays: string[]): Promise<
       malformed.set(item, reasons || `roadmap-lint.sh failed: ${stderr.trim() || status}`);
     }
   };
-  await Promise.all(Array.from({ length: LINTS_AT_ONCE }, work));
+  const workers = Array.from({ length: LINTS_AT_ONCE }, () =>
+    work().catch((error) => {
+      queue.length = 0;
+      throw error;
+    }),
+  );
+  await Promise.allSettled(workers);
+  await Promise.all(workers);
   return malformed;
 }
 
@@ -183,26 +208,28 @@ function ownReason({ keys }: Item): string | null {
       return `was put off: ${text("premise")}`;
     case "dropped":
       return "was dropped";
-    default:
+    case "todo":
       return null;
+    default:
+      return "has no status that Dawnshift knows";
   }
 }
 
-/** Names what the item depends on and is not done: other items, or whole milestones. */
-function waitsFor(item: Item, items: Item[]): string | null {
-  const isDone = ({ keys }: Item) => keys.get("status") === "done";
+/**
+ * Names what the item depends on and is not done: other items, or whole milestones. One that says
+ * it is done and fails the lint is not done here either, as the list shows it.
+ */
+function waitsFor(item: Item, items: Item[], isDone: (item: Item) => boolean): string | null {
   const list = (item.keys.get("depends_on") ?? "").replace(/^\[|\]$/g, "").split(",");
-  const missing = list
-    .map((name) => name.trim())
-    .filter((name) => {
-      if (name === "") return false;
-      const named = items.find(({ id }) => id === name);
-      if (named) return !isDone(named);
-      // Follow-ups are what a milestone left to do, not a part of it.
-      const members = items.filter(
-        ({ id, keys }) => id.replace(/\.[^.]*$/, "") === name && !keys.get("followup_of"),
-      );
-      return members.length === 0 || !members.every(isDone);
-    });
+  const missing = list.map(trim).filter((name) => {
+    if (name === "") return false;
+    const named = items.find(({ id }) => id === name);
+    if (named) return !isDone(named);
+    // Follow-ups are what a milestone left to do, not a part of it.
+    const members = items.filter(
+      ({ id, keys }) => id.replace(/\.[^.]*$/, "") === name && !keys.get("followup_of"),
+    );
+    return members.length === 0 || !members.every(isDone);
+  });
   return missing.length > 0 ? `waits for ${missing.join(", ")}` : null;
 }

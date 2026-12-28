@@ -19,6 +19,8 @@ a list nor a reason. The runner writes it; the app reads it.
 - `backlog.dir` comes from the project, so a path that leaves the project is refused. It is read by
   `audit-gate.sh`'s own line, so the folder that is checked is the one the script works on.
 - The scripts are not run on a file that names another one by a path with `../` in it.
+- An item file's header is read as the scripts read it, so that a status or a dependency they accept
+  is not missed here. Only a status read as `todo` can be `ready`.
 - `checkout` comes from `projects.json`, and its files are deleted, so it has to be in the data
   folder, and a folder that has files and is not a clone is left alone.
 - A program in the clone gets five minutes, so a dead network does not hold the turn for good.

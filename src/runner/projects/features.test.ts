@@ -3,12 +3,15 @@ import { chmodSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync 
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Feature } from "../../core/contract.ts";
-import { environment } from "./checkout.ts";
+import { environment, inTurn, runIn } from "./checkout.ts";
 import { listFeatures } from "./features.ts";
 import { auditRecord, Fixture, gitIn, item, put } from "./fixture.ts";
 
 // Sweap's scripts start many small programs, which takes a while on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
+
+// Everything in it still works as it does; a test can make one of its programs fail.
+vi.mock("./checkout.ts", { spy: true });
 
 let fixture: Fixture;
 
@@ -18,6 +21,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.mocked(runIn).mockReset();
   fixture.remove();
 });
 
@@ -117,6 +121,99 @@ test("gives the lint's reason, and a malformed file does not hide the others", a
     ["F1.5", "not_ready", "missing/empty '## Spec' section; missing/empty '## Acceptance' section"],
     ["F1.7", "not_ready", "id (F1.1) != filename (F1.7)"],
   ]);
+});
+
+// The lint passes these: it reads a header without an end up to the end of the file.
+test.each(["", "--- \n"])("reads the status in a header that ends with %j", async (end) => {
+  const open = (id: string, keys: string) => ({
+    [`roadmap/${id}.md`]: `---\nid: ${id}\ntitle: Pick\n${keys}\n${end}\n# ${id}\n`,
+  });
+  fixture.commit({
+    ...open("F1.1", "status: blocked\nblocked: Blue or green?"),
+    ...open("F1.2", "status: deferred\npremise: until someone asks"),
+    ...open("F1.3", "status: dropped"),
+    ...open("F1.4", "status: done"),
+    ...open("F1.5", "status: todo"),
+    ...item("F1.6", { depends_on: "[F1.1, F1.4]" }),
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "not_ready", "has an open question: Blue or green?"],
+    ["F1.2", "not_ready", "was put off: until someone asks"],
+    ["F1.3", "not_ready", "was dropped"],
+    ["F1.4", "done", null],
+    ["F1.5", "not_ready", "missing/empty '## Spec' section; missing/empty '## Acceptance' section"],
+    ["F1.6", "not_ready", "waits for F1.1"],
+  ]);
+});
+
+// The lint passes these too. It takes a carriage return for a blank, and a zero byte can end its line.
+test.each([
+  ["depends_on: [F1.1]\r\r", "waits for F1.1"],
+  ["depends_on: [F1.1,\rF1.1]", "waits for F1.1, F1.1"],
+  ["depends_on: [F1.1, F1\u2028]", "waits for F1.1, F1\u2028"],
+  ["\0depends_on: [F1.1]", "waits for F1.1"],
+  ["status: dropped\r\r", "was dropped"],
+])("does not lose the line %j of a header", async (line, reason) => {
+  const key = /[\w-]+/.exec(line)?.[0];
+  const file = item("F1.2")["roadmap/F1.2.md"] as string;
+  const text = file.replace(new RegExp(`^${key}:.*$`, "m"), line);
+  fixture.commit({ ...item("F1.1"), "roadmap/F1.2.md": text });
+  expect(await list()).toEqual([
+    ["F1.1", "ready", null],
+    ["F1.2", "not_ready", reason],
+  ]);
+});
+
+test("a done feature that fails the lint does not count as done for what waits for it", async () => {
+  const start = fixture.commit(item("F1.1"));
+  const end = fixture.commit(item("F1.1", { status: "done", harm: "bad" }));
+  fixture.commit({
+    ...auditRecord("F1", start, end),
+    ...item("F2.1", { depends_on: "[F1.1]" }),
+    ...item("F2.2", { depends_on: "[F1]" }),
+    ...item("F2.3", { status: "done\u00a0" }),
+    ...item("F2.4", { depends_on: "[F2.3]" }),
+  });
+  expect(await list()).toEqual([
+    ["F1.1", "not_ready", expect.stringContaining("invalid harm: bad")],
+    ["F2.1", "not_ready", "waits for F1.1"],
+    ["F2.2", "not_ready", "waits for F1"],
+    ["F2.3", "not_ready", expect.stringContaining("invalid status: done")],
+    ["F2.4", "not_ready", "waits for F2.3"],
+  ]);
+});
+
+test("a hidden file is not a feature, as in sweap", async () => {
+  fixture.commit({
+    ...item("F1.1"),
+    "roadmap/.template.md": "---\nid:\n---\n",
+    "roadmap/.F1.2.md": "nothing here",
+  });
+  expect(await list()).toEqual([["F1.1", "ready", null]]);
+});
+
+test("when a lint cannot run, no other one is left running for the next turn", async () => {
+  const ids = Array.from({ length: 30 }, (_, index) => `F1.${index + 1}`);
+  fixture.commit(Object.assign({}, ...ids.map((id) => item(id))));
+  const { runIn: run } = await vi.importActual<typeof import("./checkout.ts")>("./checkout.ts");
+  let running = 0;
+  let started = 0;
+  vi.mocked(runIn).mockImplementation(async (project, program, args, extra) => {
+    if (!args[0]?.endsWith("roadmap-lint.sh")) return run(project, program, args, extra);
+    started++;
+    if (args[1] === "roadmap/F1.1.md") throw new Error("the lint took too long");
+    running++;
+    try {
+      return await run(project, program, args, extra);
+    } finally {
+      running--;
+    }
+  });
+  const failed = expect(list()).rejects.toThrow("the lint took too long");
+  const next = await inTurn(() => ({ running, started }));
+  await failed;
+  expect(next.running).toBe(0);
+  expect(next.started).toBeLessThan(ids.length);
 });
 
 test("after a milestone with a valid audit record, the next one's first feature is ready", async () => {
