@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:f
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { createDataDir, dataDir, readSettings } from "./settings.ts";
+import { createDataDir, dataDir, readSettings, workDir } from "./settings.ts";
 
 let dir: string;
 
@@ -42,7 +42,19 @@ test.each([
   ["a port in quotes", '{"port": "9000"}'],
   ["an origin with a path", '{"origin": "https://mini.example/app"}'],
   ["an origin that is not a web address", '{"origin": "mini"}'],
+  ["a work folder that depends on where the runner was started", '{"workDir": "work"}'],
 ])("refuses %s and names the file", (_, text) => {
   writeFileSync(join(dir, "settings.json"), text);
   expect(() => readSettings(dir)).toThrow(join(dir, "settings.json"));
+});
+
+test("agents work in ~/dawnshift-work unless the settings name another folder", () => {
+  expect(workDir(dir)).toBe(join(homedir(), "dawnshift-work"));
+  for (const [written, meant] of [
+    ["/Volumes/Disk/work", "/Volumes/Disk/work"],
+    ["~/elsewhere/../work", join(homedir(), "work")],
+  ]) {
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ workDir: written }));
+    expect(workDir(dir)).toBe(meant);
+  }
 });

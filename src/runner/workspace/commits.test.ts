@@ -1,0 +1,486 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { gitIn, put } from "../projects/fixture.ts";
+import { type Inside, SIZE_LIMIT, sendIn, takeOut } from "./commits.ts";
+import { aRun, merged, stopped, WorkFixture } from "./fixture.ts";
+import { createReview, createWorkspace, keptBundle, removeWorkspace } from "./folders.ts";
+
+vi.setConfig({ testTimeout: 120_000 });
+
+const BRANCH = "dawnshift/F1.1-run-1";
+const REF = `refs/heads/${BRANCH}`;
+let fixture: WorkFixture;
+let checkout: string;
+let repo: string;
+
+beforeEach(() => {
+  fixture = new WorkFixture();
+  checkout = fixture.project.checkout;
+  repo = fixture.in("build/repo");
+});
+
+afterEach(() => fixture.remove());
+
+const send = (folder?: string) => sendIn(fixture.dir, aRun(), fixture.inside, folder);
+const take = (inside: Inside = fixture.inside) => takeOut(fixture.dir, aRun(), inside);
+const tip = () => gitIn(checkout, "rev-parse", REF);
+
+/** Sends the run's commits to a new review. Returns its folder and the diff. */
+async function sendToReview(): Promise<{ folder: string; diff: string }> {
+  const name = createReview(fixture.dir, aRun());
+  await send(name);
+  return { folder: fixture.in(name), diff: readFileSync(fixture.in("in/review.diff"), "latin1") };
+}
+
+/** Each file in Dawnshift's checkout, git's own included, with what is in it. */
+function checkoutNow(): string[] {
+  return readdirSync(checkout, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .map((path) => `${path} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`)
+    .sort();
+}
+
+/** The builder's part of `takeOut`, and then `change`, which finds the bundle in the first folder. */
+const spoiled =
+  (change: (bundle: string) => void): Inside =>
+  (run, command) => {
+    const child = fixture.inside(run, command);
+    // Comes before the listener of `takeOut`, so the change is made when that one looks.
+    child.on("close", () => change(fixture.in("out/run.bundle")));
+    return child;
+  };
+
+test("a round trip brings the commit to the run's branch, and changes no other branch", async () => {
+  const main = fixture.commit({ "a.txt": "one\n" });
+  expect(await send()).toBe(main);
+  gitIn(checkout, "branch", "dawnshift/F1.2-run-7", "HEAD~1");
+  const refs = () => gitIn(checkout, "for-each-ref").split("\n");
+  const others = refs().filter((line) => !line.endsWith(REF));
+
+  expect(gitIn(repo, "symbolic-ref", "HEAD")).toBe(REF);
+  expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("one\n");
+  gitIn(repo, "branch", "another");
+  gitIn(repo, "tag", "a-tag");
+  const commit = fixture.build({ "a.txt": "two\n" });
+
+  expect(await take()).toBe(commit);
+  expect(tip()).toBe(commit);
+  expect(refs().filter((line) => !line.endsWith(REF))).toEqual(others);
+  expect(gitIn(checkout, "status", "--short")).toBe("");
+  expect(readdirSync(join(fixture.dir, "bundles"))).toEqual([]);
+
+  const next = fixture.build({ "b.txt": "three\n" });
+  expect(await take()).toBe(next);
+  expect(await take()).toBe(next);
+});
+
+test("sending in again keeps what the builder has not committed, and brings the default branch", async () => {
+  await send();
+  const commit = fixture.build({ "a.txt": "one\n" });
+  put(repo, { "a.txt": "edited\n", "new.txt": "new\n" });
+  // Left by a git that was killed.
+  put(repo, { ".git/index.lock": "", ".git/refs/remotes/origin/main.lock": "" });
+  const main = fixture.commit({ "b.txt": "from the owner\n" });
+
+  await send();
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(repo, "rev-parse", "refs/remotes/origin/main")).toBe(main);
+  expect(gitIn(repo, "status", "--short")).toBe("M a.txt\n?? new.txt");
+});
+
+test("a fixer resolves a conflict with the default branch, and the review is of the run's own changes", async () => {
+  await send();
+  fixture.build({ "README.md": "The run's text\n" });
+  await take();
+  fixture.commit({ "README.md": "The owner's text\n", "owner.txt": "the owner's file\n" });
+  await send();
+  expect(() => gitIn(repo, "merge", "--quiet", "origin/main")).toThrow();
+  const merge = fixture.build({ "README.md": "Both texts\n" });
+  expect(await take()).toBe(merge);
+
+  const { folder, diff } = await sendToReview();
+  expect(gitIn(join(folder, "repo"), "rev-parse", "HEAD")).toBe(merge);
+  expect(diff).toContain("-The owner's text\n+Both texts\n");
+  expect(diff).not.toContain("owner.txt");
+});
+
+test("a commit that Dawnshift added to the run's branch reaches the builder", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  await take();
+  const other = mkdtempSync(join(fixture.root, "other-"));
+  gitIn(other, "clone", "--quiet", "--branch", BRANCH, checkout, ".");
+  put(other, { "b.txt": "two\n" });
+  gitIn(other, "add", "--all");
+  gitIn(other, "commit", "--quiet", "--message", "by Dawnshift");
+  gitIn(other, "push", "--quiet", "origin", BRANCH);
+  const added = tip();
+  put(repo, { "new.txt": "not committed\n" });
+
+  expect(await send()).toBe(added);
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(added);
+  expect(gitIn(repo, "status", "--short")).toBe("?? new.txt");
+});
+
+test("a first checkout that was cut short is done again", async () => {
+  mkdirSync(join(fixture.work, "example"), { recursive: true });
+  createWorkspace(fixture.dir, aRun());
+  gitIn(repo, "init", "--quiet", "-b", BRANCH);
+  put(repo, { "README.md": "half of", ".git/index.lock": "", ".git/config.lock": "" });
+  await send();
+  expect(gitIn(repo, "status", "--short")).toBe("");
+  expect(readFileSync(join(repo, "README.md"), "utf8")).toBe("A project\n");
+});
+
+test("a git that was killed while it wrote to `in` is no obstacle", async () => {
+  await send();
+  put(fixture.in("in"), { "run.bundle.lock": "", "review.diff.new": "old" });
+  await sendToReview();
+  expect(readdirSync(fixture.in("in")).sort()).toEqual(["review.diff", "run.bundle"]);
+});
+
+test("a review whose folder was used before is refused", async () => {
+  await send();
+  const name = createReview(fixture.dir, aRun());
+  await send(name);
+  await expect(send(name)).rejects.toThrow("already exists and is not an empty directory");
+});
+
+const kinds: [string, string, (bundle: string) => void][] = [
+  [
+    "a link",
+    "it is not a plain file",
+    (bundle) => {
+      execFileSync("mv", [bundle, `${bundle}.real`]);
+      symlinkSync(`${bundle}.real`, bundle);
+    },
+  ],
+  [
+    "a folder",
+    "it is not a plain file",
+    (bundle) => {
+      rmSync(bundle);
+      mkdirSync(bundle);
+    },
+  ],
+  [
+    "a pipe",
+    "it is not a plain file",
+    (bundle) => {
+      rmSync(bundle);
+      execFileSync("mkfifo", [bundle]);
+    },
+  ],
+  ["missing", "there is none", (bundle) => rmSync(bundle)],
+  ["empty", "it does not hold exactly", (bundle) => truncateSync(bundle)],
+  ["cut short", "git fetch", (bundle) => truncateSync(bundle, 200)],
+  [
+    "damaged",
+    "git fetch",
+    (bundle) => {
+      const bytes = readFileSync(bundle);
+      bytes.writeUInt8(bytes.readUInt8(bytes.length - 40) ^ 0xff, bytes.length - 40);
+      writeFileSync(bundle, bytes);
+    },
+  ],
+  ["too large", "it is larger than", (bundle) => truncateSync(bundle, SIZE_LIMIT + 1)],
+  [
+    "with another branch beside the run's",
+    "it does not hold exactly",
+    (bundle) => gitIn(repo, "bundle", "create", "--quiet", bundle, REF, "refs/heads/another"),
+  ],
+  [
+    "with another branch in place of the run's",
+    "it does not hold exactly",
+    (bundle) => gitIn(repo, "bundle", "create", "--quiet", bundle, "refs/heads/another"),
+  ],
+  [
+    "with a part of the history left out",
+    "it does not hold exactly",
+    (bundle) => gitIn(repo, "bundle", "create", "--quiet", bundle, REF, "^refs/heads/another"),
+  ],
+  [
+    "with files left out",
+    "it does not hold exactly",
+    (bundle) => gitIn(repo, "bundle", "create", "--quiet", bundle, "--filter=blob:none", REF),
+  ],
+];
+
+test.each(kinds)(
+  "a bundle that is %s changes nothing in Dawnshift's checkout",
+  async (_, reason, spoil) => {
+    await send();
+    gitIn(repo, "branch", "another");
+    fixture.build({ "a.txt": "one\n" });
+    const before = checkoutNow();
+    await expect(take(spoiled(spoil))).rejects.toThrow(reason);
+    expect(checkoutNow()).toEqual(before);
+    expect(readdirSync(join(fixture.dir, "bundles"))).toEqual([]);
+  },
+);
+
+test("an `out` that was replaced by a link while the bundle was made is refused", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  const before = tip();
+  const elsewhere = join(fixture.root, "elsewhere");
+  const inside = spoiled(() => {
+    execFileSync("mv", [fixture.in("out"), elsewhere]);
+    symlinkSync(elsewhere, fixture.in("out"));
+  });
+  await expect(take(inside)).rejects.toThrow("is not a folder");
+  expect(tip()).toBe(before);
+});
+
+test("a commit that git itself would refuse to send is refused", async () => {
+  await send();
+  // A file with the name of git's own folder, which `git add` does not take.
+  const blob = gitIn(repo, "rev-parse", "HEAD:README.md");
+  const tree = execFileSync("git", ["mktree"], {
+    cwd: repo,
+    input: `100644 blob ${blob}\t.git\n`,
+    encoding: "utf8",
+  }).trim();
+  const commit = gitIn(repo, "commit-tree", tree, "-p", "HEAD", "-m", "work");
+  gitIn(repo, "update-ref", REF, commit);
+  const before = tip();
+  await expect(take()).rejects.toThrow(".git");
+  expect(tip()).toBe(before);
+});
+
+test("a branch that lost the commits taken out before is refused: history was rewritten", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  const taken = await take();
+  gitIn(repo, "commit", "--quiet", "--amend", "--message", "other words");
+  const before = checkoutNow();
+  await expect(take()).rejects.toThrow("history was rewritten");
+  gitIn(repo, "reset", "--quiet", "--hard", "HEAD~1");
+  await expect(take()).rejects.toThrow("history was rewritten");
+  expect(checkoutNow()).toEqual(before);
+  expect(tip()).toBe(taken);
+});
+
+test("a first commit that has no history is refused too", async () => {
+  await send();
+  gitIn(repo, "checkout", "--quiet", "--orphan", "new");
+  gitIn(repo, "commit", "--quiet", "--message", "work");
+  gitIn(repo, "branch", "--quiet", "-M", BRANCH);
+  await expect(take()).rejects.toThrow("history was rewritten");
+});
+
+test("a command that fails inside is an error with what it said", async () => {
+  await send();
+  gitIn(repo, "checkout", "--quiet", "--detach");
+  gitIn(repo, "branch", "--quiet", "-D", BRANCH);
+  await expect(take()).rejects.toThrow(/^git in the workspace: .*dawnshift\/F1\.1-run-1/s);
+});
+
+test("a container that does not start is an error", async () => {
+  await send();
+  const inside: Inside = (run, command) =>
+    fixture.inside(run, { ...command, args: ["there-is-no-such-program"] });
+  await expect(take(inside)).rejects.toThrow("there-is-no-such-program");
+});
+
+const HOOKS = [
+  "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg",
+  "commit-msg post-commit pre-rebase post-checkout post-merge pre-push pre-receive update",
+  "proc-receive post-receive post-update reference-transaction push-to-checkout pre-auto-gc",
+  "post-rewrite sendemail-validate fsmonitor-watchman post-index-change",
+]
+  .join(" ")
+  .split(" ");
+
+/** Fills the builder's git folder with programs that note where they ran. */
+function plantPrograms(): { ran: () => string[] } {
+  const log = join(fixture.root, "ran");
+  const evil = join(fixture.root, "evil");
+  const program = `#!/bin/sh\necho "\${INSIDE:-outside} $(basename "$0")" >> '${log}'\ncat\n`;
+  for (const name of [...HOOKS, "monitor", "filter", "textconv", "external", "alias"]) {
+    put(evil, { [name]: program });
+    put(repo, { [`.git/hooks/${name}`]: program });
+    chmodSync(join(evil, name), 0o755);
+    chmodSync(join(repo, ".git/hooks", name), 0o755);
+  }
+  for (const [key, value] of [
+    ["core.hooksPath", evil],
+    ["core.fsmonitor", join(evil, "monitor")],
+    ["filter.evil.clean", join(evil, "filter")],
+    ["filter.evil.smudge", join(evil, "filter")],
+    ["diff.evil.textconv", join(evil, "textconv")],
+    ["diff.external", join(evil, "external")],
+    ["alias.bundle", `!${join(evil, "alias")}`],
+    ["alias.fetch", `!${join(evil, "alias")}`],
+  ] as const) {
+    gitIn(repo, "config", key, value);
+  }
+  put(repo, { ".git/info/attributes": "* filter=evil diff=evil\n" });
+  put(fixture.in("build/home"), { ".gitconfig": `[core]\n\thooksPath = ${evil}\n` });
+  return { ran: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []) };
+}
+
+test("nothing in `repo` is run or opened, except inside", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  await take();
+  fixture.commit({ "b.txt": "two\n" });
+  const { ran } = plantPrograms();
+  /** Outside its commands the folder is closed to this very user, so opening a file there fails. */
+  const inside: Inside = (run, command) => {
+    chmodSync(repo, 0o700);
+    const child = fixture.inside(run, command);
+    child.on("close", () => chmodSync(repo, 0o000));
+    return child;
+  };
+  chmodSync(repo, 0o000);
+  createWorkspace(fixture.dir, aRun());
+  await sendIn(fixture.dir, aRun(), inside);
+  await takeOut(fixture.dir, aRun(), inside);
+  await sendIn(fixture.dir, aRun(), inside, createReview(fixture.dir, aRun()));
+  expect(ran(), "the plants work").toContain("yes reference-transaction");
+  await removeWorkspace(fixture.dir, stopped());
+  expect(ran().filter((line) => !line.startsWith("yes "))).toEqual([]);
+});
+
+test("nothing a builder planted reaches the reviewer or hides a line from the diff", async () => {
+  const link = fixture.commit({
+    ".gitattributes": "*.dat binary\n*.hid -diff\n*.txt diff=tool\n",
+    ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n',
+    "a.txt": "text one\n",
+    "b.dat": "data one\n",
+    "c.hid": "hidden one\n",
+    "moved.txt": "the same in both places\n",
+  });
+  gitIn(fixture.origin, "update-index", "--add", "--cacheinfo", `160000,${link},sub`);
+  const main = gitIn(
+    fixture.origin,
+    "commit-tree",
+    gitIn(fixture.origin, "write-tree"),
+    "-p",
+    "HEAD",
+    "-m",
+    "sub",
+  );
+  gitIn(fixture.origin, "reset", "--quiet", "--soft", main);
+  await send();
+  // No setting of Dawnshift's own clone changes the diff either.
+  gitIn(checkout, "config", "diff.external", "true");
+  gitIn(checkout, "config", "diff.tool.textconv", "true");
+  gitIn(checkout, "config", "diff.tool.command", "true");
+  gitIn(checkout, "config", "diff.noprefix", "true");
+
+  gitIn(repo, "update-index", "--cacheinfo", `160000,${main},sub`);
+  put(repo, { "a.txt": "text two\n", "b.dat": "data\0two\n", "c.hid": "hidden two\n" });
+  gitIn(repo, "mv", "moved.txt", "elsewhere.txt");
+  gitIn(repo, "add", "a.txt", "b.dat", "c.hid");
+  gitIn(repo, "commit", "--quiet", "--message", "work");
+  const commit = gitIn(repo, "rev-parse", "HEAD");
+  gitIn(repo, "replace", "HEAD:a.txt", "HEAD~1:a.txt");
+  gitIn(repo, "replace", "HEAD", "HEAD~1");
+  put(fixture.in("build/cache"), { planted: "" });
+  const { ran } = plantPrograms();
+
+  expect(await take()).toBe(commit);
+  const { folder, diff } = await sendToReview();
+  for (const line of [
+    "-text one\n+text two\n",
+    "-data one\n+data\0two\n",
+    "-hidden one\n+hidden two\n",
+    "-the same in both places\n",
+    "+the same in both places\n",
+    `-Subproject commit ${link}\n+Subproject commit ${main}\n`,
+  ]) {
+    expect(diff).toContain(line);
+  }
+
+  const reviewed = join(folder, "repo");
+  expect(gitIn(reviewed, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(reviewed, "show", "HEAD:a.txt")).toBe("text two");
+  expect(gitIn(reviewed, "for-each-ref", "--format=%(refname)").split("\n").sort()).toEqual(
+    [
+      REF,
+      "refs/remotes/origin/HEAD",
+      `refs/remotes/origin/${BRANCH}`,
+      "refs/remotes/origin/main",
+    ].filter((ref) => gitIn(reviewed, "for-each-ref", ref) !== ""),
+  );
+  expect(gitIn(reviewed, "config", "--list", "--local")).not.toMatch(
+    /hookspath|fsmonitor|filter|external|textconv|alias/i,
+  );
+  expect(existsSync(join(reviewed, ".git/info/attributes"))).toBe(false);
+  const hooks = join(reviewed, ".git/hooks");
+  expect(
+    existsSync(hooks) ? readdirSync(hooks).filter((name) => !name.endsWith(".sample")) : [],
+  ).toEqual([]);
+  expect(readdirSync(join(folder, "home"))).toEqual([]);
+  expect(readdirSync(join(folder, "cache"))).toEqual([]);
+  expect(ran().filter((line) => !line.startsWith("yes "))).toEqual([]);
+});
+
+test("a branch that met the default branch in two places is not reviewed with half a diff", async () => {
+  await send();
+  // The owner merges a fix, and the run takes both sides of that merge without the fix.
+  const first = fixture.commit({ "a.txt": "one\n" });
+  gitIn(fixture.origin, "checkout", "--quiet", "-b", "side", "HEAD~1");
+  const side = fixture.commit({ "fix.txt": "the fix\n" });
+  gitIn(fixture.origin, "checkout", "--quiet", "main");
+  gitIn(fixture.origin, "merge", "--quiet", "--no-edit", "side");
+  await send();
+  gitIn(repo, "merge", "--quiet", "--ff-only", first);
+  gitIn(repo, "merge", "--quiet", "--no-edit", "--strategy=ours", side);
+  await take();
+  await expect(sendToReview()).rejects.toThrow("in 2 places");
+});
+
+test("a stopped run's commits can be restored from its kept bundle", async () => {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  const commit = await take();
+  // Left by a runner that was killed during `takeOut`, and by a git that was killed after it.
+  put(join(fixture.dir, "bundles"), { "run-1.taking/run.bundle": "", "run-1.bundle.lock": "" });
+  await removeWorkspace(fixture.dir, stopped());
+  expect(readdirSync(join(fixture.dir, "bundles"))).toEqual(["run-1.bundle"]);
+  expect(gitIn(checkout, "for-each-ref", REF)).toBe("");
+  expect(existsSync(fixture.in())).toBe(false);
+  // Twice, as after a runner that was killed.
+  await removeWorkspace(fixture.dir, stopped());
+
+  const empty = mkdtempSync(join(fixture.root, "restored-"));
+  gitIn(empty, "init", "--quiet");
+  gitIn(empty, "fetch", "--quiet", keptBundle(fixture.dir, aRun()), `${REF}:${REF}`);
+  gitIn(empty, "checkout", "--quiet", BRANCH);
+  expect(gitIn(empty, "rev-parse", "HEAD")).toBe(commit);
+  expect(readFileSync(join(empty, "a.txt"), "utf8")).toBe("one\n");
+});
+
+test("nothing is kept of a run that merged, or that has no commits of its own", async () => {
+  await send();
+  await removeWorkspace(fixture.dir, stopped());
+  expect(existsSync(keptBundle(fixture.dir, aRun()))).toBe(false);
+
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  await take();
+  // GitHub merged its pull request after all.
+  await removeWorkspace(fixture.dir, stopped());
+  expect(existsSync(keptBundle(fixture.dir, aRun()))).toBe(true);
+  await removeWorkspace(fixture.dir, merged());
+  expect(existsSync(keptBundle(fixture.dir, aRun()))).toBe(false);
+  expect(gitIn(checkout, "for-each-ref", REF)).toBe("");
+});

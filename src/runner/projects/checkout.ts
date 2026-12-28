@@ -4,7 +4,8 @@ import { existsSync, globSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Project } from "./project.ts";
 
-const TIME_LIMIT = 5 * 60_000;
+/** How long one command may take, in milliseconds. */
+export const TIME_LIMIT = 5 * 60_000;
 
 /** Settings that hold for every git in the clone, whatever its own settings say. */
 const SETTINGS = {

@@ -9,6 +9,7 @@ import { createDataDir, databasePath } from "../core/settings.ts";
 import { Engine, type StageRunner, type Stages } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { version } from "./version.ts";
+import { removeEnded, removeWorkspace } from "./workspace/folders.ts";
 
 const BEAT_EVERY = 5000;
 const LOOK_EVERY = 500;
@@ -91,12 +92,18 @@ export function startLoop(dir: string, stages: Stages): void {
     stop: (payload) => engine.stop(RunId.parse(payload).id),
     retry: (payload) => engine.resume(RunId.parse(payload).id, "retry"),
   });
-  const engine = new Engine(db, stages, () => refresh(db, dir));
+  const engine = new Engine(
+    db,
+    stages,
+    () => refresh(db, dir),
+    (run) => removeWorkspace(dir, run),
+  );
   // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
   // that waited for a runner is carried out before any work begins.
   setInterval(() => engine.look(), LOOK_EVERY);
   // Also what a run that ended just before the last runner did still needs.
   keepFresh(db, dir);
+  removeEnded(db, dir).catch((error: Error) => console.error(error.message));
 }
 
 /** Stands in for the stages until F1.12 and F1.13 bring them. */

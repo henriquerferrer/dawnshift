@@ -10,6 +10,8 @@ const Settings = z.object({
     .string()
     .refine((text) => URL.canParse(text) && new URL(text).origin === text, "is not an origin")
     .optional(),
+  /** The folder that the agents work in. `~/` stands for the home folder. */
+  workDir: z.string().regex(/^~?\//, "is not an absolute path").optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 
@@ -42,4 +44,10 @@ export function readSettings(dir: string): Settings {
   } catch (error) {
     throw new Error(`cannot use ${path}: ${(error as Error).message}`, { cause: error });
   }
+}
+
+/** The folder that the agents work in. It has to be apart from the data folder `dir`. */
+export function workDir(dir: string): string {
+  const written = readSettings(dir).workDir ?? "~/dawnshift-work";
+  return written.startsWith("~/") ? join(homedir(), written.slice(2)) : resolve(written);
 }

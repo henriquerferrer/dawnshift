@@ -416,3 +416,47 @@ test("a resume that is part of a larger write starts nothing when that write fai
   await settle();
   expect(tries.length).toBe(2);
 });
+
+test("a run's workspace is removed once it has ended and no stage works in it any more", async () => {
+  const removed: [number, string][] = [];
+  const refreshed = async () => ({ id: "example", features });
+  engine = new Engine(db, stages, refreshed, async ({ id, status }) => {
+    removed.push([id, status]);
+  });
+  await start();
+  engine.stop(1);
+  await settle();
+  expect(removed, "its stage has not ended yet").toEqual([]);
+  await last().end({ kind: "done" });
+  expect(removed).toEqual([[1, "stopped"]]);
+
+  await start();
+  await last().end({ kind: "asked" });
+  expect(removed.length).toBe(1);
+  engine.stop(2);
+  await settle();
+  expect(removed.slice(1)).toEqual([[2, "stopped"]]);
+
+  await start();
+  for (const kind of ["done", "done", "done"] as const) await last().end({ kind });
+  engine.stop(3);
+  await last().end({ kind: "merged" });
+  expect(removed.slice(2)).toEqual([[3, "merged"]]);
+});
+
+test("a workspace that cannot be removed is reported, and the next run can start", async () => {
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  engine = new Engine(
+    db,
+    stages,
+    async () => ({ id: "example", features }),
+    () => Promise.reject(new Error("the disk is gone")),
+  );
+  await start();
+  await last().end({ kind: "asked" });
+  engine.stop(1);
+  await settle();
+  expect(report).toHaveBeenCalledWith("the workspace of run 1 is still there: the disk is gone");
+  await start();
+  expect(read(2)?.status).toBe("running");
+});
