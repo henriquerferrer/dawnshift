@@ -503,9 +503,12 @@ describe("a tick that outlives the runner", () => {
   });
 });
 
+/** Taken before a test spies on it, so that only the runner's own looks are counted. */
+const kill = process.kill.bind(process);
+
 function isAlive(pid: number): boolean {
   try {
-    return process.kill(pid, 0);
+    return kill(pid, 0);
   } catch {
     return false;
   }
