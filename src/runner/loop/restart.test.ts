@@ -27,6 +27,9 @@ let tried: Tried[];
 beforeEach(() => {
   fixture = new Fixture();
   fixture.commit({ ...item("F1.1"), ...item("F1.2") });
+  // Without this, runs would get their folders in the home folder of whoever runs the tests.
+  const settings = { workDir: join(fixture.root, "work") };
+  writeFileSync(join(fixture.dir, "settings.json"), JSON.stringify(settings));
   db = openDb(databasePath(fixture.dir), "normal");
 });
 
@@ -210,10 +213,6 @@ test("Dawnshift's own runner starts nothing without a container that is closed",
 test("Dawnshift's own runner takes the commands, and says that it cannot build yet", async () => {
   await buildImage();
   writeFileSync(join(fixture.dir, "claude-token"), "made-up");
-  writeFileSync(
-    join(fixture.dir, "settings.json"),
-    JSON.stringify({ workDir: join(fixture.root, "work") }),
-  );
   runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
     env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir },
     stdio: "ignore",
@@ -228,8 +227,6 @@ test("Dawnshift's own runner takes the commands, and says that it cannot build y
 }, 900_000);
 
 test("the workspace of a run that ended goes, also when the runner was killed first; an open run's stays", async () => {
-  const workDir = join(fixture.root, "work");
-  writeFileSync(join(fixture.dir, "settings.json"), JSON.stringify({ workDir }));
   const create = (id: number) =>
     createWorkspace(fixture.dir, (readRun(db, id) as { run: Run }).run);
   launch();

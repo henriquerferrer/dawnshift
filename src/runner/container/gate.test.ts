@@ -164,8 +164,31 @@ test.each<[string, unknown]>([
       },
     ]),
   ],
+  [
+    "a tool that comes in a message without a definition around it",
+    says([{ type: "tool_addition", tool: { type: "web_fetch_20260318", name: "web_fetch" } }]),
+  ],
+  [
+    "a tool in a message whose kind is a list",
+    says([{ type: "tool_addition", tool: { type: ["tool_definition"], definition: {} } }]),
+  ],
+  [
+    "a toolset that comes in a message by its name",
+    says([{ type: "tool_addition", tool: { type: "mcp_toolset_reference", server_name: "x" } }]),
+  ],
 ])("%s is refused", (_, body) => {
   expect(requestProblem(body)).toEqual(expect.any(String));
+});
+
+test("a message can offer and withdraw the agent's own tools", () => {
+  const definition = { name: "Save", input_schema: { type: "object" } };
+  const byName = { type: "tool_reference", name: "Save" };
+  const changes = [
+    { type: "tool_addition", tool: { type: "tool_definition", definition } },
+    { type: "tool_removal", tool: byName },
+    { type: "tool_addition", tool: byName },
+  ];
+  expect(requestProblem(says(changes))).toBeUndefined();
 });
 
 test("only one line end is taken off the token", () => {

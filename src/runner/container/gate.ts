@@ -125,6 +125,8 @@ type Json = Readonly<Record<string, unknown>>;
 
 /** Pictures and documents that are in the request itself. */
 const SOURCES: readonly unknown[] = ["base64", "text", "content"];
+/** How a message can bring in a tool: by its name in `tools`, or with its definition. */
+const ADDED: readonly unknown[] = ["tool_reference", "tool_definition"];
 
 /**
  * Why a request may not go to Claude, or undefined when it may. Refused is what makes Claude's
@@ -151,7 +153,13 @@ export function requestProblem(body: unknown): string | undefined {
     if (isObject(value.source) && !SOURCES.includes(value.source.type)) {
       return `a source of the kind ${value.source.type} is not allowed`;
     }
-    // A tool that is added in the middle of a conversation.
+    // A tool that is added in the middle of a conversation. A definition is looked at below. Anything
+    // else has to be harmless as a tool itself.
+    if (value.type === "tool_addition") {
+      const { tool } = value;
+      const problem = isObject(tool) && ADDED.includes(tool.type) ? undefined : toolProblem(tool);
+      if (problem) return problem;
+    }
     if (value.type === "tool_definition") {
       const problem = toolProblem(value.definition);
       if (problem) return problem;

@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { sendCommand } from "../../core/commands.ts";
 import { openDb } from "../../core/db/open.ts";
+import { readRun } from "../../core/runs.ts";
 import { databasePath } from "../../core/settings.ts";
 import { Fixture, gitIn, item } from "../projects/fixture.ts";
 import { sendIn, takeOut } from "../workspace/commits.ts";
@@ -199,6 +200,8 @@ test.each<[string, (args: string[]) => string[], string]>([
   ["names from outside", instead("--network", "bridge"), "it can look up names outside"],
   ["a capability", and("--cap-add", "NET_RAW"), "it has capabilities"],
   ["root", instead("--user", "0:0"), "it runs as 0:0"],
+  ["another group", and("--group-add", "0"), "it is in the groups 0"],
+  ["shared memory, where anyone can write", without("--ipc", "none"), "/dev/shm is there"],
   ["an extra variable", and("--env", "SECRET=hidden"), "it has the variable SECRET"],
   [
     "a changed variable",
@@ -430,6 +433,18 @@ test("after the runner is killed, the next one leaves nothing of it, and keeps i
     await once(runner, "message");
     await expect.poll(names, { timeout: 30_000 }).toHaveLength(4);
     for (const name of await names()) expect(old).not.toContain(name);
+
+    // Once the stage has ended, nothing but the start of the next runner removes them.
+    runner.send({ kind: "stuck", reason: "for this test" });
+    await expect.poll(() => readRun(db, 1)?.run.status, { timeout: 30_000 }).toBe("stuck");
+    runner.kill("SIGKILL");
+    await once(runner, "exit");
+    expect(await names()).toHaveLength(4);
+    runner = launch();
+    await expect.poll(names, { timeout: 30_000 }).toEqual([]);
+    sendCommand(db, "retry", { id: 1 });
+    await once(runner, "message");
+    expect(await names()).toHaveLength(4);
 
     // A run that has ended keeps none.
     sendCommand(db, "stop", { id: 1 });

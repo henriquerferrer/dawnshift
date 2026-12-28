@@ -20,7 +20,9 @@ export type Expected = {
 
 /** Files that Docker mounts in each container. */
 const DOCKERS = /^(\/etc\/(resolv\.conf|hostname|hosts)|(\/usr)?\/sbin\/docker-init)$/;
-/** What Docker puts in /proc, /sys and /dev, by the kind of file system. */
+/** Where Docker puts file systems of its own. In /dev more would be a folder that anyone can write. */
+const OWN_PLACES = /^\/((proc|sys)(\/.*)?|dev(\/pts)?)$/;
+/** What it puts there, by the kind of file system. */
 const SYSTEMS = /^(proc|sysfs|cgroup2?|devpts|tmpfs)$/;
 
 function* mountProblems(expected: Expected["mounts"]): Generator<string> {
@@ -36,7 +38,7 @@ function* mountProblems(expected: Expected["mounts"]): Generator<string> {
       if (writable !== should) yield `${path} can${writable ? "" : "not"} be written`;
     } else if (DOCKERS.test(path) || path === "/dev/mqueue") {
       if (writable) yield `${path} can be written`;
-    } else if (!/^\/(proc|sys|dev)(\/|$)/.test(path) || !SYSTEMS.test(after.split(" ")[0] ?? "")) {
+    } else if (!OWN_PLACES.test(path) || !SYSTEMS.test(after.split(" ")[0] ?? "")) {
       yield `${path} is there`;
     }
   }
@@ -57,6 +59,8 @@ function* userProblems(expected: string): Generator<string> {
   const [uids, gids] = [status.Uid, status.Gid].map((ids) => [...new Set(ids?.split("\t"))]);
   const user = `${uids}:${gids}`;
   if (user !== expected || uids?.includes("0")) yield `it runs as ${user}`;
+  const others = (status.Groups ?? "").split(/\s+/).filter((id) => id && !gids?.includes(id));
+  if (others.length > 0) yield `it is in the groups ${others.join(", ")}`;
   for (const name of ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"]) {
     if (!/^0+$/.test(status[name] ?? "")) {
       yield `it has capabilities (${name} ${status[name]})`;
