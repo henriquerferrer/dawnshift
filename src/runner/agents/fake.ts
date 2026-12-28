@@ -23,7 +23,7 @@ export class FakeRunner implements AgentRunner {
     if (!script) throw new Error("no script is left for this agent");
     const events = typeof script === "function" ? await script(request) : script;
     const ends = events.map(({ kind }) => kind !== "session" && kind !== "note");
-    if (ends.indexOf(true) !== events.length - 1) {
+    if (!events.length || ends.indexOf(true) !== events.length - 1) {
       throw new Error("a script has to end once, with its last event");
     }
     for (const event of events) {

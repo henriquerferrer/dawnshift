@@ -145,32 +145,45 @@ export function agentArgs(
  * Runs one command in a new container, as an agent of that role, and returns the process. The gate
  * has to be open, which `checkContainer` sees to. `dir` is the data folder.
  */
-export function inContainer(dir: string, run: Run, role: Role, command: Command): ChildProcess {
+export function inContainer(dir: string, run: Run, role: Role, command: Command): Contained {
   return startAgent(agentArgs(dir, run, role, command));
 }
 
 /** How long a container has to end by itself after its process was told to. */
 const GRACE = 10_000;
 
+/** The `docker` that a container runs in. */
+export type Contained = ChildProcess & {
+  /**
+   * Settles once the process has ended and its container is gone, which can be later. Rejects when
+   * the container could not be removed.
+   */
+  gone: Promise<void>;
+};
+
 /** Starts a container from its arguments. It goes when its process does, however that ends. */
-export function startAgent(args: string[]): ChildProcess {
+export function startAgent(args: string[]): Contained {
   const name = args[args.indexOf("--name") + 1] as string;
   const child = spawn("docker", args, { env: dockerEnv() });
-  const remove = () => {
-    removeContainers([name]).catch((error: Error) => console.error(error.message));
-  };
-  // A killed `docker` leaves its container running.
-  child.on("exit", (_, signal) => {
-    if (signal) remove();
+  const complain = (error: Error) => console.error(error.message);
+  const remove = () => removeContainers([name]);
+  const gone = new Promise<void>((done, fail) => {
+    child.once("exit", (_, signal) => {
+      // A killed `docker` leaves its container running.
+      if (signal || child.killed) remove().then(done, fail);
+      else done();
+    });
   });
+  // Not everybody waits for it.
+  gone.catch(complain);
   const kill = child.kill.bind(child);
   child.kill = (signal) => {
     // The program in the container gets the signal too, but it can ignore that.
-    const timer = setTimeout(remove, GRACE).unref();
+    const timer = setTimeout(() => remove().catch(complain), GRACE).unref();
     child.once("exit", () => clearTimeout(timer));
     return kill(signal);
   };
-  return child;
+  return Object.assign(child, { gone });
 }
 
 /** What `docker` is told in order to start the run's gate. */

@@ -257,12 +257,20 @@ test("a session that is not there is replaced by a new one", async () => {
   for (const text of ["Build /it", TEA, "Neither, cocoa"]) expect(messages).toContain(text);
 }, 120_000);
 
-test("a plan that is used up says when it can be used again", async () => {
-  const until = Math.floor(Date.now() / 1000) + 3600;
-  const agent = await begin([{ limitUntil: until }]);
-  const events = await all(agent.run(request()));
-  expect(events.at(-1)).toEqual({ kind: "usage_limit", resumeAt: until * 1000 });
-}, 120_000);
+// Claude Code has other words for the second.
+test.each<[string, { credits?: true }]>([
+  ["a plan that is used up", {}],
+  ["a plan that is used up together with its credits", { credits: true }],
+])(
+  "%s says when it can be used again",
+  async (_, more) => {
+    const until = Math.floor(Date.now() / 1000) + 3600;
+    const agent = await begin([{ limitUntil: until, ...more }]);
+    const events = await all(agent.run(request()));
+    expect(events.at(-1)).toEqual({ kind: "usage_limit", resumeAt: until * 1000 });
+  },
+  120_000,
+);
 
 test("an agent whose run is stopped leaves no container", async () => {
   const agent = await begin([{ silence: true }]);
@@ -274,6 +282,21 @@ test("an agent whose run is stopped leaves no container", async () => {
   }
   expect(events.at(-1)).toEqual({ kind: "failed", reason: "the run was stopped" });
   expect(await agents()).toEqual([]);
+}, 120_000);
+
+test("an agent that does not listen when it is stopped leaves no container either", async () => {
+  await begin([]);
+  const stop = new AbortController();
+  const deaf = ["sh", "-c", "trap '' TERM; while :; do sleep 1; done"] as [string, ...string[]];
+  const agent = new ClaudeRunner(fixture.dir, {
+    check: async () => standIn?.open(),
+    start: (dir, of, role, { folder }) => inContainer(dir, of, role, { folder, args: deaf }),
+  });
+  const running = all(agent.run(request({ signal: stop.signal })));
+  await expect.poll(agents, { timeout: 30_000 }).toHaveLength(1);
+  stop.abort(new Error("the run was stopped"));
+  // `all` looks for the container at the moment of the ending.
+  expect(await running).toEqual([{ kind: "failed", reason: "the run was stopped" }]);
 }, 120_000);
 
 const LOOK = ["Read", "Glob", "Grep"];

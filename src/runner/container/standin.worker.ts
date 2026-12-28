@@ -8,8 +8,8 @@ import { createServer } from "node:https";
 export type Turn =
   /** The agent uses a tool. */
   | { tool: string; input: unknown; id?: string }
-  /** The plan is used up, until this time in seconds. */
-  | { limitUntil: number }
+  /** The plan is used up, until this time in seconds. `credits`: and so is what was bought on top. */
+  | { limitUntil: number; credits?: true }
   /** No answer comes. */
   | { silence: true };
 
@@ -25,7 +25,7 @@ createServer(options, async (request, response) => {
   console.log(JSON.stringify({ method, url, headers, body }));
   const turn = body.tools?.length > 0 ? turns.shift() : undefined;
   if (turn && "silence" in turn) return;
-  if (turn && "limitUntil" in turn) return refuse(response, turn.limitUntil);
+  if (turn && "limitUntil" in turn) return refuse(response, turn);
 
   response.writeHead(200, { "content-type": "text/event-stream", "x-stand-in": "yes" });
   const send = (type: string, data: object) =>
@@ -53,12 +53,19 @@ createServer(options, async (request, response) => {
 }).listen(443, () => console.log("ready"));
 
 /** As Claude does it for a plan, whose limits it names in headers. */
-function refuse(response: ServerResponse, until: number): void {
+function refuse(
+  response: ServerResponse,
+  { limitUntil, credits }: { limitUntil: number; credits?: true },
+): void {
   response.writeHead(429, {
     "content-type": "application/json",
     "anthropic-ratelimit-unified-status": "rejected",
-    "anthropic-ratelimit-unified-representative-claim": "five_hour",
-    "anthropic-ratelimit-unified-reset": `${until}`,
+    "anthropic-ratelimit-unified-representative-claim": credits ? "overage" : "five_hour",
+    "anthropic-ratelimit-unified-reset": `${limitUntil}`,
+    ...(credits && {
+      "anthropic-ratelimit-unified-overage-status": "rejected",
+      "anthropic-ratelimit-unified-overage-disabled-reason": "out_of_credits",
+    }),
   });
   const error = { type: "rate_limit_error", message: "This request would exceed your limit" };
   response.end(JSON.stringify({ type: "error", error }));

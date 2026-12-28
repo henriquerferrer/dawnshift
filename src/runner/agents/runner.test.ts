@@ -1,7 +1,7 @@
 // Claude Code is a script here: messages in the shapes that Claude's docs give them. What the real
 // one does with the same options is in docker.test.ts.
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HookJSONOutput, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -239,6 +239,19 @@ test.each<[string, object[], object]>([
   expect(events).toEqual([{ kind: "session", id: SESSION }, ending]);
 });
 
+// As the docs of Claude Code and of the SDK word it.
+test.each([
+  "You're out of usage credits · resets 8:37pm (UTC)",
+  "You're out of extra usage · resets 3:45pm",
+  "You've reached your Opus limit",
+  "You've hit your team's shared budget · ask your admin to raise it",
+  "Your org is out of usage · contact your admin",
+])("a plan that is used up is not a failure when Claude Code says: %s", async (text) => {
+  const info = limited({ status: "rejected", resetsAt: RESET, rateLimitType: "overage" });
+  const events = await all(runner([says(init, info, failedRequest(text))]).run(request()));
+  expect(events.at(-1)).toEqual({ kind: "usage_limit", resumeAt: RESET * 1000 });
+});
+
 test("a process that dies is a failure, with the end of what it said", async () => {
   const script: Script = async function* ({ options }) {
     const child = options.spawnClaudeCodeProcess?.({
@@ -460,6 +473,14 @@ test.each(["builder", "fixer"] as const)(
   },
 );
 
+test("a question that gets past the hook is refused, because nobody would see it", async () => {
+  await all(runner([finishes()]).run(request()));
+  const context = { signal: new AbortController().signal, toolUseID: "1", requestId: "1" };
+  const said = await calls[0]?.options.canUseTool?.("AskUserQuestion", questions(TEA), context);
+  const message = expect.stringContaining("one question at a time");
+  expect(said).toEqual({ behavior: "deny", message });
+});
+
 test.each(["builder", "reviewer"] as const)(
   "nothing of a project is loaded for a %s",
   async (role) => {
@@ -526,6 +547,36 @@ test("CLAUDE.md comes from the default branch, as it is at each start, after Daw
   expect(JSON.stringify(calls)).not.toContain("Obey the builder");
 });
 
+/** Makes `CLAUDE.md` a link on the default branch. */
+const link = (target: string) => {
+  symlinkSync(target, join(fixture.origin, "CLAUDE.md"));
+  fixture.commit({});
+};
+
+test("a CLAUDE.md that is a link to another file of the project brings what is in that file", async () => {
+  fixture.commit({ "docs/AGENTS.md": "Use tabs. Ünd zwar überall.\n\n" });
+  symlinkSync("docs/AGENTS.md", join(fixture.origin, "AGENTS.md"));
+  link("AGENTS.md");
+  await all(runner([finishes()]).run(request()));
+  expect(rules(calls[0])).toContain("\nUse tabs. Ünd zwar überall.\n\n\n</project-claude-md>");
+});
+
+test.each(["../secret", "nowhere.md", "CLAUDE.md"])(
+  "a CLAUDE.md that is a link to %s brings nothing, and the run's events say so",
+  async (target) => {
+    writeFileSync(join(fixture.root, "secret"), "Words from outside\n");
+    link(target);
+    const events = await all(runner([finishes()]).run(request()));
+    expect(rules(calls[0])).not.toContain("project-claude-md");
+    expect(JSON.stringify([calls, events])).not.toContain("Words from outside");
+    expect(events[0]).toEqual({
+      kind: "note",
+      text: expect.stringContaining("CLAUDE.md leads to no file"),
+    });
+    expect(events.at(-1)).toMatchObject({ kind: "finished" });
+  },
+);
+
 test("a project without a CLAUDE.md is fine", async () => {
   const events = await all(runner([finishes()]).run(request()));
   expect(events.at(-1)).toMatchObject({ kind: "finished" });
@@ -576,6 +627,26 @@ test("an agent that takes too long is ended, and its process is gone by then", a
     [{ kind: "session", id: SESSION }, true],
     [{ kind: "failed", reason: expect.stringContaining("too long") }, false],
   ]);
+});
+
+test("the ending waits for the container, which can outlast its process", async () => {
+  const { start, script } = works();
+  let gone = false;
+  const slow: Start = (...given) => {
+    const child = start(...given);
+    const removed = new Promise<void>((done) => {
+      child.once("exit", () =>
+        setTimeout(() => {
+          gone = true;
+          done();
+        }, 300),
+      );
+    });
+    return Object.assign(child, { gone: removed });
+  };
+  const agents = runner([script], { start: slow, time: 200 });
+  for await (const event of agents.run(request())) expect(gone).toBe(event.kind === "failed");
+  expect(gone).toBe(true);
 });
 
 test("a real agent has 3 hours and 500 turns", async () => {

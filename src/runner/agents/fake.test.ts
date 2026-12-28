@@ -40,6 +40,7 @@ test("plays its scripts in order, and remembers what it was asked to do", async 
 
 test.each<[string, FakeRunner, string]>([
   ["no script is left", new FakeRunner(), "no script"],
+  ["a script is empty", new FakeRunner([]), "has to end"],
   ["a script does not end", new FakeRunner([{ kind: "session", id: "one" }]), "has to end"],
   [
     "a script goes on after its end",

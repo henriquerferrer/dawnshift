@@ -38,12 +38,13 @@ Read on 2026-12-28:
 
 One call of `run`:
 
-1. Read `CLAUDE.md` from the default branch, fetched now.
+1. Read `CLAUDE.md` from the default branch, fetched now. A link in the project is followed.
 2. `checkContainer`, then start. This order holds for each container that is started, so also when a
    second one follows because the session was gone.
 3. Pass on the session's id with the first message.
 4. After the result, let Claude Code end by itself, so that it writes its session down.
-5. Give the ending once the process, and with it the container, is gone.
+5. Give the ending once the process and the container are gone. A `docker` that had to be killed leaves
+   its container, which is then removed first.
 
 ## How a session goes on
 
@@ -60,6 +61,6 @@ One call of `run`:
 | Criterion | Test |
 |---|---|
 | endings, the check, killed, session gone, options, `CLAUDE.md`, questions, the login | `src/runner/agents/runner.test.ts`, with scripted messages |
-| planted hooks and settings, a question, killed, session gone, the plan's limit, a stop, a reviewer | `src/runner/agents/docker.test.ts`, with the real Claude Code and a stand-in for Claude's servers |
+| planted hooks and settings, a question, killed, session gone, the plan's limit, a stop, also of an agent that ignores it, a reviewer | `src/runner/agents/docker.test.ts`, with the real Claude Code and a stand-in for Claude's servers |
 | the fake keeps to what a real agent does | `src/runner/agents/fake.test.ts` |
 | the real plan, by hand | `scripts/agent-smoke.ts` |

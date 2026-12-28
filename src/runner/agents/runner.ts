@@ -1,7 +1,5 @@
 // Starts a Claude agent in its container, follows it, and lets the same one go on later.
 import type { ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   type Options,
   query,
@@ -9,15 +7,16 @@ import {
   type SDKRateLimitInfo,
   type SDKResultMessage,
   type SpawnedProcess,
+  USAGE_LIMIT_ERROR_PREFIXES,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { Run } from "../../core/runs.ts";
 import { claude } from "../../core/settings.ts";
 import { checkContainer } from "../container/check.ts";
-import { inContainer, type Role } from "../container/container.ts";
+import { type Contained, inContainer, type Role } from "../container/container.ts";
 import type { Context } from "../loop/engine.ts";
 import { Stuck } from "../loop/machine.ts";
-import { withFreshCheckout } from "../projects/checkout.ts";
+import { readFollowed, withFreshCheckout } from "../projects/checkout.ts";
 import type { Project } from "../projects/project.ts";
 import type { Command } from "../workspace/commits.ts";
 import { projectOf } from "../workspace/folders.ts";
@@ -78,11 +77,14 @@ export async function follow<T>(
   throw new Error("the agent did not say how it ended");
 }
 
+/** A process, and the container that it is in, if it is in one. */
+type Started = ChildProcess & Partial<Pick<Contained, "gone">>;
+
 /** What a test puts in the place of the real thing. */
 type Parts = {
   query: typeof query;
   check: (dir: string, run: Run, role: Role, folder: string) => Promise<void>;
-  start: (dir: string, run: Run, role: Role, command: Command) => ChildProcess;
+  start: (dir: string, run: Run, role: Role, command: Command) => Started;
   /** How long an agent may work at a stretch, in milliseconds, and in how many turns. */
   limits: { time: number; turns: number };
 };
@@ -151,6 +153,7 @@ export class ClaudeRunner implements AgentRunner {
     const { run, role, folder = "build", signal, schema } = request;
     const { check, start, limits } = this.#parts;
     const claudeMd = await readClaudeMd(this.#dir, run);
+    if (claudeMd === null) yield { kind: "note", text: NO_CLAUDE_MD };
     // The last thing before the start. What it found for an earlier one says nothing about now.
     await check(this.#dir, run, role, folder);
     signal?.throwIfAborted();
@@ -162,7 +165,7 @@ export class ClaudeRunner implements AgentRunner {
     const tooLong = new Error(`the agent took too long: more than ${hours} hours`);
     const timers = [setTimeout(() => abort.abort(tooLong), limits.time)];
     const { hook, answered } = askHook(begin.answer);
-    let child: ChildProcess | undefined;
+    let child: Started | undefined;
     let complaint = "";
     let session = "";
     let limit: SDKRateLimitInfo | undefined;
@@ -171,7 +174,7 @@ export class ClaudeRunner implements AgentRunner {
       const messages = this.#parts.query({
         prompt: begin.prompt ?? nothing(),
         options: {
-          ...optionsFor(role, claudeMd, hook),
+          ...optionsFor(role, claudeMd ?? "", hook),
           ...claude(this.#dir),
           ...(begin.resume && { resume: begin.resume }),
           outputFormat: { type: "json_schema", schema: jsonSchema(schema) },
@@ -228,17 +231,26 @@ const answered = ({ question, text }: Answer) =>
 /** The prompt of a session that goes on with the call it waits for. */
 async function* nothing(): AsyncGenerator<never> {}
 
-/** Ends the process, if it still runs, and waits until it has. Its container goes with it. */
-function ended(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return Promise.resolve();
-  return new Promise((done) => {
-    child.once("exit", () => done());
-    child.kill("SIGTERM");
-  });
+/** Ends the process, if it still runs, and waits until it and its container are gone. */
+async function ended(child: Started): Promise<void> {
+  if (!child.pid) return;
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((done) => {
+      child.once("exit", () => done());
+      child.kill("SIGTERM");
+    });
+  }
+  await child.gone;
 }
 
-/** The project's own instructions, as they are on its default branch now, or an empty text. */
-async function readClaudeMd(dir: string, run: Run): Promise<string> {
+const NO_CLAUDE_MD =
+  "The project's CLAUDE.md leads to no file in the project, so the agent works without it";
+
+/**
+ * The project's own instructions, as they are on its default branch now. An empty text when it has
+ * none, and null when its CLAUDE.md is a link that leads to none.
+ */
+async function readClaudeMd(dir: string, run: Run): Promise<string | null> {
   let project: Project;
   try {
     project = projectOf(dir, run);
@@ -246,14 +258,7 @@ async function readClaudeMd(dir: string, run: Run): Promise<string> {
     // The check would say the same: another try does not repair `projects.json`.
     throw new Stuck((error as Error).message, { cause: error });
   }
-  return withFreshCheckout(project, () => {
-    try {
-      return readFileSync(join(project.checkout, "CLAUDE.md"), "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-      throw error;
-    }
-  });
+  return withFreshCheckout(project, () => readFollowed(project, "CLAUDE.md"));
 }
 
 /** The JSON Schema of what the agent hands in, in the version that Claude Code reads. */
@@ -336,9 +341,10 @@ function endingOf<T>(
   const failed = (reason: string): Ending<T> => ({ kind: "failed", reason: reason.slice(0, 2000) });
   if (result.is_error) {
     if (/^No conversation found with session ID/m.test(text)) return { kind: "gone" };
-    // "You've hit your session limit", and the same with other limits. Servers that are busy give
-    // the same status, 429, and are worth another try soon.
-    if (/\bhit your\b.*\blimit\b/i.test(text)) {
+    // Such as "You've hit your session limit". Servers that are busy give the same status, 429, and
+    // are worth another try soon.
+    const lines = text.split("\n");
+    if (USAGE_LIMIT_ERROR_PREFIXES.some((start) => lines.some((line) => line.startsWith(start)))) {
       const seconds = limit?.status === "rejected" ? limit.resetsAt : undefined;
       return { kind: "usage_limit", resumeAt: seconds ? seconds * 1000 : null };
     }
