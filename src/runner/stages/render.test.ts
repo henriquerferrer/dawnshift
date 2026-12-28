@@ -158,6 +158,13 @@ test.each(REVIEWERS)("the %s gets the diff, and what a fixer dismissed with the 
   expect(parts(render(role, { dismissed: [] })).blocks.has("dismissed")).toBe(false);
 });
 
+test.each(REVIEWERS)("the %s leaves out a dismissed finding that a later fix solved", (role) => {
+  const { rules } = parts(render(role));
+  expect(rules).toMatch(
+    /a later fix may have solved.*no longer has the problem, leave the finding out/,
+  );
+});
+
 test.each(REVIEWERS)("the %s knows what to do with a reason that quotes the owner", (role) => {
   const { rules } = parts(render(role));
   expect(rules).toMatch(/reason may quote what the owner answered.*You cannot look that up/);

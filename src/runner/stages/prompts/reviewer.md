@@ -53,9 +53,12 @@ two:
 
 ## Findings that a fixer dismissed
 
-Below may be findings of an earlier review that the fixer left as they were, each with a reason. The
-reason is a claim: check it against the code. If the reason holds, accept it and leave the finding out.
-If it does not, hand the finding in again, and say what is wrong with the reason.
+Below may be findings of earlier reviews that a fixer left as they were, each with a reason. First look
+whether the problem is still there, because a later fix may have solved it. When the code no longer has
+the problem, leave the finding out. What follows is about the others.
+
+The reason is a claim: check it against the code. If the reason holds, accept it and leave the finding
+out. If it does not, hand the finding in again, and say what is wrong with the reason.
 
 A reason may quote what the owner answered during the work. You cannot look that up. The fixer wrote the
 quote, and nobody has checked it.
