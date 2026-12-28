@@ -1,0 +1,195 @@
+// The loop in a runner of its own, which is killed with no chance to clean up.
+import { type ChildProcess, fork, spawn } from "node:child_process";
+import { once } from "node:events";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { readAnswer, sendCommand } from "../../core/commands.ts";
+import type { CommandAnswer, Stage } from "../../core/contract.ts";
+import { type Db, openDb, write } from "../../core/db/open.ts";
+import { readFeatures } from "../../core/features.ts";
+import { readRun } from "../../core/runs.ts";
+import { databasePath } from "../../core/settings.ts";
+import { Fixture, item } from "../projects/fixture.ts";
+import type { Outcome } from "./machine.ts";
+import type { Tried } from "./restart.worker.ts";
+
+/** Enough for a process to start on a busy machine. */
+const PATIENCE = 30_000;
+let fixture: Fixture;
+let db: Db;
+let runner: ChildProcess | undefined;
+/** What the runner that is alive has tried. */
+let tried: Tried[];
+
+beforeEach(() => {
+  fixture = new Fixture();
+  fixture.commit({ ...item("F1.1"), ...item("F1.2") });
+  db = openDb(databasePath(fixture.dir), "normal");
+});
+
+afterEach(async () => {
+  await kill();
+  db.close();
+  fixture.remove();
+});
+
+function launch(): void {
+  const said: Tried[] = [];
+  tried = said;
+  runner = fork(new URL("./restart.worker.ts", import.meta.url), [fixture.dir], { execArgv: [] });
+  runner.on("message", (message: Tried) => said.push(message));
+}
+
+async function kill(): Promise<void> {
+  if (!runner) return;
+  const ended = once(runner, "exit");
+  runner.kill("SIGKILL");
+  await ended;
+  runner = undefined;
+}
+
+async function command(kind: string, payload: unknown = null): Promise<CommandAnswer | undefined> {
+  return answer(sendCommand(db, kind, payload));
+}
+
+async function answer(id: number): Promise<CommandAnswer | undefined> {
+  await expect.poll(() => readAnswer(db, id), { timeout: PATIENCE }).toBeDefined();
+  return readAnswer(db, id);
+}
+
+const start = (featureId: string) => ({ projectId: "example", featureId });
+const stagesTried = () => tried.map(({ stage }) => stage);
+const triedAre = (...stages: Stage[]) =>
+  expect.poll(stagesTried, { timeout: PATIENCE }).toEqual(stages);
+const status = () => readRun(db, 1)?.run.status;
+const statusIs = (expected: string) => expect.poll(status, { timeout: PATIENCE }).toEqual(expected);
+const end = (outcome: Outcome) => runner?.send(outcome);
+
+test("killed in each stage in turn, a new runner carries on from that stage once", async () => {
+  launch();
+  expect(await command("start", start("F1.1"))).toEqual({ ok: true, result: { id: 1 } });
+  await triedAre("build");
+  const steps: [Stage, Outcome, Stage | undefined][] = [
+    ["build", { kind: "done" }, "review"],
+    ["review", { kind: "findings", findings: ["a name is wrong"] }, "fix"],
+    ["fix", { kind: "done" }, "review"],
+    ["review", { kind: "done" }, "publish"],
+    ["publish", { kind: "done" }, "checks"],
+    ["checks", { kind: "merging" }, "merge"],
+    ["merge", { kind: "merged" }, undefined],
+  ];
+  for (const [stage, outcome, then] of steps) {
+    await kill();
+    launch();
+    await triedAre(stage);
+    end(outcome);
+    if (then) await triedAre(stage, then);
+  }
+  await statusIs("merged");
+  expect(stagesTried()).toEqual(["merge"]);
+  expect(readRun(db, 1)).toMatchObject({ run: { attempts: 0, fix_rounds: 1, reason: null } });
+}, 300_000);
+
+test("a run that waits for an answer still waits after a restart", async () => {
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  end({ kind: "asked" });
+  await statusIs("waiting_answer");
+  await kill();
+  launch();
+  // Answered after the runner has looked for work.
+  for (const _ of [1, 2]) {
+    expect(await command("retry", { id: 1 })).toEqual({
+      ok: false,
+      reason: "run 1 is waiting_answer, not stuck",
+    });
+  }
+  expect(tried).toEqual([]);
+  expect(status()).toBe("waiting_answer");
+}, 120_000);
+
+test("two start commands at once make one run, and the second is told which", async () => {
+  const ids = ["F1.1", "F1.2"].map((id) => sendCommand(db, "start", start(id)));
+  launch();
+  const answers = await Promise.all(ids.map(answer));
+  expect(answers).toEqual([
+    { ok: true, result: { id: 1 } },
+    { ok: false, reason: "run 1 is still open: F1.1 Feature F1.1" },
+  ]);
+  expect(db.prepare("SELECT feature_id FROM runs").pluck().all()).toEqual(["F1.1"]);
+}, 120_000);
+
+test("a feature that is no longer ready does not start, though the saved list still says so", async () => {
+  launch();
+  const group = () => readFeatures(db, "example")?.features?.[0]?.group;
+  await expect.poll(group, { timeout: PATIENCE }).toBe("ready");
+  fixture.commit(item("F1.1", { status: "deferred", premise: "too early" }));
+  expect(group()).toBe("ready");
+  expect(await command("start", start("F1.1"))).toEqual({
+    ok: false,
+    reason: expect.stringContaining("F1.1 is not ready: "),
+  });
+  expect(readRun(db, 1)).toBeUndefined();
+}, 120_000);
+
+test("killed just after a run has merged, the new runner reads the project again once", async () => {
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  // Counts the times a list is saved, by any program.
+  write(db, () =>
+    db.exec(`
+      CREATE TABLE reads (at INTEGER);
+      CREATE TRIGGER count_reads AFTER UPDATE ON features
+      BEGIN INSERT INTO reads VALUES (new.read_at); END;
+    `),
+  );
+  const reads = () => db.prepare("SELECT count(*) FROM reads").pluck().get() as number;
+  for (const kind of ["done", "done", "done"] as const) {
+    const count = tried.length;
+    end({ kind });
+    await expect.poll(() => tried.length, { timeout: PATIENCE }).toBe(count + 1);
+  }
+  fixture.commit(item("F1.1", { status: "done" }));
+  end({ kind: "merged" });
+  await statusIs("merged");
+  await kill();
+
+  const before = reads();
+  launch();
+  // Reads take turns, so the ones that began earlier are over when this one is.
+  expect(await command("refresh")).toEqual({ ok: true, result: null });
+  expect(reads() - before, "one at the start, and one for the command").toBe(2);
+  expect(readFeatures(db, "example")?.features).toMatchObject([
+    { id: "F1.1", group: "done" },
+    { id: "F1.2" },
+  ]);
+}, 120_000);
+
+test("a Stop that was sent while no runner was there comes before any work", async () => {
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  await kill();
+  const stop = sendCommand(db, "stop", { id: 1 });
+  launch();
+  expect(await answer(stop)).toEqual({ ok: true, result: null });
+  expect(await command("retry", { id: 1 })).toMatchObject({ ok: false });
+  expect(tried).toEqual([]);
+  expect(status()).toBe("stopped");
+}, 120_000);
+
+test("Dawnshift's own runner takes the commands, and says that it cannot build yet", async () => {
+  runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir },
+    stdio: "ignore",
+  });
+  expect(await command("start", start("F1.1"))).toEqual({ ok: true, result: { id: 1 } });
+  await statusIs("stuck");
+  expect(readRun(db, 1)?.run.reason).toBe("this version of Dawnshift has no build stage yet");
+  expect(await command("retry", { id: 1 })).toEqual({ ok: true, result: null });
+  expect(await command("stop", { id: 1 })).toEqual({ ok: true, result: null });
+  expect(status()).toBe("stopped");
+  expect(await command("stop", { id: "1" })).toMatchObject({ ok: false });
+}, 120_000);

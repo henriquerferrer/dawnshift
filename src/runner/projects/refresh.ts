@@ -1,3 +1,4 @@
+import type { Feature } from "../../core/contract.ts";
 import type { Db } from "../../core/db/open.ts";
 import { saveFeatures } from "../../core/features.ts";
 import { listFeatures } from "./features.ts";
@@ -5,11 +6,16 @@ import { readProject } from "./project.ts";
 
 const REFRESH_EVERY = 10 * 60_000;
 
+/** The project's id, and its features as they are now. */
+export type Fresh = { id: string; features: Feature[] };
+
 /** Reads the project's features and saves them. A failure is saved as well, and then thrown. */
-export async function refresh(db: Db, dir: string): Promise<void> {
+export async function refresh(db: Db, dir: string): Promise<Fresh> {
   const project = readProject(dir);
   try {
-    saveFeatures(db, project.id, { features: await listFeatures(project) });
+    const features = await listFeatures(project);
+    saveFeatures(db, project.id, { features });
+    return { id: project.id, features };
   } catch (error) {
     saveFeatures(db, project.id, { reason: (error as Error).message });
     throw error;

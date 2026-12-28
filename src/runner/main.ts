@@ -2,10 +2,11 @@
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { answerCommand, type Command, claimCommand, recoverCommands } from "../core/commands.ts";
-import type { CommandAnswer } from "../core/contract.ts";
+import { type CommandAnswer, RunId, StartRun } from "../core/contract.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { beat } from "../core/runner-status.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
+import { Engine, type StageRunner, type Stages } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { version } from "./version.ts";
 
@@ -77,11 +78,43 @@ function holdLock(dir: string): void {
   process.on("exit", () => lock.close());
 }
 
+/** The runner with its loop: takes the commands about runs, and works on the open one. */
+export function startLoop(dir: string, stages: Stages): void {
+  const db = startRunner(dir, {
+    refresh: async () => {
+      await refresh(db, dir);
+    },
+    start: (payload) => {
+      const { projectId, featureId } = StartRun.parse(payload);
+      return engine.start(projectId, featureId);
+    },
+    stop: (payload) => engine.stop(RunId.parse(payload).id),
+    retry: (payload) => engine.resume(RunId.parse(payload).id, "retry"),
+  });
+  const engine = new Engine(db, stages, () => refresh(db, dir));
+  // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
+  // that waited for a runner is carried out before any work begins.
+  setInterval(() => engine.look(), LOOK_EVERY);
+  // Also what a run that ended just before the last runner did still needs.
+  keepFresh(db, dir);
+}
+
+/** Stands in for the stages until F1.12 and F1.13 bring them. */
+const missing: StageRunner = async ({ stage }) => ({
+  kind: "stuck",
+  reason: `this version of Dawnshift has no ${stage} stage yet`,
+});
+
 if (import.meta.main) {
   try {
-    const dir = createDataDir();
-    const db = startRunner(dir, { refresh: (_, db) => refresh(db, dir) });
-    keepFresh(db, dir);
+    startLoop(createDataDir(), {
+      build: missing,
+      review: missing,
+      fix: missing,
+      publish: missing,
+      checks: missing,
+      merge: missing,
+    });
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);
