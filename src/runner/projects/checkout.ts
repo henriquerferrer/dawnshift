@@ -56,6 +56,7 @@ export function runIn(
   program: string,
   args: string[],
   extra: Record<string, string> = {},
+  input?: string,
 ): Promise<Ended> {
   return new Promise((done, fail) => {
     const options = {
@@ -64,12 +65,14 @@ export function runIn(
       timeout: TIME_LIMIT,
       maxBuffer: 64 * 1024 * 1024,
     };
-    execFile(program, args, options, (error, stdout, stderr) => {
+    const child = execFile(program, args, options, (error, stdout, stderr) => {
       if (!error) done({ status: 0, stdout, stderr });
       else if (typeof error.code === "number") done({ status: error.code, stdout, stderr });
       else if (error.killed) fail(new Error(`${program} took too long`, { cause: error }));
       else fail(error);
     });
+    // A program that ends before it has read this says why in another way.
+    if (input !== undefined) child.stdin?.on("error", () => {}).end(input);
   });
 }
 
@@ -80,6 +83,20 @@ export async function git(project: Project, ...args: string[]): Promise<string> 
   // A time in the message would make each failure look like a new one.
   const message = stderr.trim().replace(/ after \d+ ms/g, "");
   throw new Error(`git ${args[0]}: ${message || `ended with ${status}`}`);
+}
+
+/**
+ * What a file holds in the commit that is checked out. In the folder, a link is a file with only the
+ * link's target. Here it is followed, as long as it stays in the project. An empty text when there is
+ * no such file, and null when the name leads to something else. Belongs in `withFreshCheckout`.
+ */
+export async function readFollowed(project: Project, file: string): Promise<string | null> {
+  const args = ["cat-file", "--batch", "--follow-symlinks"];
+  const { status, stdout, stderr } = await runIn(project, "git", args, {}, `HEAD:${file}\n`);
+  if (status !== 0) throw new Error(`git cat-file: ${stderr.trim() || `ended with ${status}`}`);
+  if (stdout === `HEAD:${file} missing\n`) return "";
+  const [, text = null] = /^[0-9a-f]+ blob \d+\n(.*)\n$/s.exec(stdout) ?? [];
+  return text;
 }
 
 let lastTurn: Promise<unknown> = Promise.resolve();
