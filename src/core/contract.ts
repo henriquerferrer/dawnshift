@@ -23,6 +23,32 @@ export const Status = z.enum([
 ]);
 export type Status = z.infer<typeof Status>;
 
+/**
+ * What an event of a run tells: that it started, how a stage ended, why the run went on after a
+ * wait, or that it was stopped. `dismissed` is a finding the fixer left as it was, with its reason
+ * as the detail, and `note` is what a stage says about its own work.
+ */
+export const EventKind = z.enum([
+  "started",
+  "done",
+  "findings",
+  "nothing_to_fix",
+  "asked",
+  "usage_limit",
+  "behind",
+  "merging",
+  "merged",
+  "failed",
+  "stuck",
+  "answer",
+  "usage_reset",
+  "retry",
+  "stopped",
+  "dismissed",
+  "note",
+]);
+export type EventKind = z.infer<typeof EventKind>;
+
 /** What a signal can be about. `command`: the runner answered one. `alerts`: a subscription came or went. */
 export const Topic = z.enum(["project", "run", "question", "command", "alerts", "runner"]);
 export type Topic = z.infer<typeof Topic>;
@@ -49,6 +75,14 @@ export const Feature = z.object({
   body: z.string(),
 });
 export type Feature = z.infer<typeof Feature>;
+
+/** The payload of the command `start`. */
+export const StartRun = z.object({ projectId: z.string(), featureId: z.string() });
+export type StartRun = z.infer<typeof StartRun>;
+
+/** The payload of the commands `stop` and `retry`. */
+export const RunId = z.object({ id: z.int() });
+export type RunId = z.infer<typeof RunId>;
 
 /** What a device sends to be paired. */
 export const PairRequest = z.object({

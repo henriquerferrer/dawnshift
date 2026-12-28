@@ -1,0 +1,67 @@
+import type { EventKind, Stage, Status } from "./contract.ts";
+import type { Db } from "./db/open.ts";
+
+/** A row of `runs`. Times are epoch milliseconds, and 1 stands for yes. */
+export type Run = {
+  id: number;
+  project_id: string;
+  feature_id: string;
+  feature_title: string;
+  /** The whole item file, as it was at the start. */
+  feature_body: string;
+  stage: Stage;
+  status: Status;
+  /** How many tries of this stage have failed. */
+  attempts: number;
+  /** Whether the work of this stage was returned to its agent already. */
+  sent_back: 0 | 1;
+  /** How many `fix` stages there were since the start or the last Retry. */
+  fix_rounds: number;
+  /** The commit that the last `review` stage approved as a whole. */
+  reviewed_sha: string | null;
+  /** GitHub's time of Dawnshift's last push. */
+  pushed_at: number | null;
+  session_id: string | null;
+  branch: string | null;
+  workspace: string | null;
+  pr_number: number | null;
+  head_sha: string | null;
+  /** When a wait for the Claude plan is over, or the next try of a stage that failed is due. */
+  resume_at: number | null;
+  /** Whether the owner asked for a stop. A run that merged all the same keeps it. */
+  stop_requested: 0 | 1;
+  /** Why the run has the status it has. Empty when there is nothing to say. */
+  reason: string | null;
+  started_at: number;
+  ended_at: number | null;
+};
+
+/** A row of `run_events`. */
+export type RunEvent = {
+  id: number;
+  run_id: number;
+  at: number;
+  /** The stage in which it happened. */
+  stage: Stage;
+  kind: EventKind;
+  text: string;
+  detail: string | null;
+};
+
+/** A run with its events, oldest first. */
+export function readRun(db: Db, id: number): { run: Run; events: RunEvent[] } | undefined {
+  // One transaction, so that the events are those of the run as it is read.
+  return db.transaction(() => {
+    const run = db.prepare<[number], Run>("SELECT * FROM runs WHERE id = ?").get(id);
+    if (!run) return undefined;
+    const events = db
+      .prepare<[number], RunEvent>("SELECT * FROM run_events WHERE run_id = ? ORDER BY id")
+      .all(id);
+    return { run, events };
+  })();
+}
+
+/** The run that has not ended, if there is one. The database allows one at a time. */
+export function openRun(db: Db): Run | undefined {
+  return db.prepare<[], Run>("SELECT * FROM runs WHERE ended_at IS NULL").get();
+}

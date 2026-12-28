@@ -1,0 +1,201 @@
+import { isDeepStrictEqual } from "node:util";
+import { signal } from "../../core/changes.ts";
+import { clock } from "../../core/clock.ts";
+import type { Stage } from "../../core/contract.ts";
+import { type Db, write } from "../../core/db/open.ts";
+import { openRun, type Run, type RunEvent, readRun } from "../../core/runs.ts";
+import type { Fresh } from "../projects/refresh.ts";
+import {
+  type Change,
+  type NewEvent,
+  next,
+  type Outcome,
+  resume,
+  stop,
+  type Why,
+} from "./machine.ts";
+
+/** What a stage may save about its run while it works. */
+export type Saves = Partial<
+  Pick<
+    Run,
+    | "sent_back"
+    | "reviewed_sha"
+    | "pushed_at"
+    | "session_id"
+    | "branch"
+    | "workspace"
+    | "pr_number"
+    | "head_sha"
+  >
+>;
+
+export type Context = {
+  /** Aborted when the owner stops the run. After that, `save` and `note` throw. */
+  signal: AbortSignal;
+  save(changes: Saves): void;
+  /** Adds an event in plain words. */
+  note(text: string, detail?: string): void;
+  /** The run's events so far, oldest first. */
+  events(): RunEvent[];
+};
+
+/** Does the work of a stage. A throw counts as `failed`. */
+export type StageRunner = (run: Run, ctx: Context) => Promise<Outcome>;
+export type Stages = Readonly<Record<Stage, StageRunner>>;
+
+/**
+ * Takes the open run through its stages. It is the only code that changes a run. What it goes by is
+ * in the database, so a new engine there carries on where the last one ended.
+ */
+export class Engine {
+  readonly #db: Db;
+  readonly #stages: Stages;
+  readonly #refresh: () => Promise<Fresh>;
+  /** The tries under way, by run. */
+  readonly #tries = new Map<number, AbortController>();
+
+  /** `refresh` reads the project's features again and saves them. */
+  constructor(db: Db, stages: Stages, refresh: () => Promise<Fresh>) {
+    this.#db = db;
+    this.#stages = stages;
+    this.#refresh = refresh;
+  }
+
+  /** Begins a run for a feature, if that is ready now and no other run is open. */
+  async start(projectId: string, featureId: string): Promise<{ id: number }> {
+    const project = await this.#refresh();
+    if (project.id !== projectId) throw new Error(`there is no project ${projectId}`);
+    const feature = project.features.find(({ id }) => id === featureId);
+    if (!feature) throw new Error(`${projectId} has no feature ${featureId}`);
+    if (feature.group === "done") throw new Error(`${featureId} is done already`);
+    if (feature.group !== "ready") throw new Error(`${featureId} is not ready: ${feature.reason}`);
+
+    const id = write(this.#db, () => {
+      const open = openRun(this.#db);
+      if (open) {
+        throw new Error(`run ${open.id} is still open: ${open.feature_id} ${open.feature_title}`);
+      }
+      const saved = this.#db
+        .prepare(
+          `INSERT INTO runs
+             (project_id, feature_id, feature_title, feature_body, stage, status, started_at)
+           VALUES (?, ?, ?, ?, 'build', 'running', ?)`,
+        )
+        .run(projectId, featureId, feature.title, feature.body, clock.now());
+      const id = Number(saved.lastInsertRowid);
+      this.#tell(id, "build", [{ kind: "started", text: "Started", detail: null }]);
+      return id;
+    });
+    this.#lookSoon();
+    return { id };
+  }
+
+  /** Ends the run now, without waiting for its stage. A run that is stopped already stays so. */
+  stop(id: number): void {
+    this.#change(id, (run) => (run.status === "stopped" ? undefined : stop(run, clock.now())));
+    this.#tries.get(id)?.abort(new Error("the run was stopped"));
+  }
+
+  /** Lets a run that waited go on. It can be part of a larger `write`. */
+  resume(id: number, why: Why): void {
+    this.#change(id, (run) => resume(run, why));
+    this.#lookSoon();
+  }
+
+  /** Does what is due for the open run. Belongs in a timer, because nothing else watches the time. */
+  look(): void {
+    const run = openRun(this.#db);
+    if (!run || this.#tries.has(run.id)) return;
+    if (run.resume_at !== null && run.resume_at > clock.now()) return;
+    if (run.status === "waiting_usage") this.resume(run.id, "usage_reset");
+    if (run.status === "running") void this.#try(run);
+  }
+
+  /** Looks once the current code is through, and with it the `write` it may be in. */
+  #lookSoon(): void {
+    queueMicrotask(() => this.look());
+  }
+
+  async #try(run: Run): Promise<void> {
+    const controller = new AbortController();
+    this.#tries.set(run.id, controller);
+    let outcome: Outcome;
+    try {
+      outcome = await this.#stages[run.stage](run, this.#context(run.id, controller.signal));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      outcome = { kind: "failed", reason };
+    }
+    this.#tries.delete(run.id);
+    this.#change(run.id, (now) => this.#after(now, outcome));
+    this.look();
+  }
+
+  #context(id: number, signal: AbortSignal): Context {
+    return {
+      signal,
+      save: (changes) => {
+        signal.throwIfAborted();
+        this.#change(id, (run) => ({ run: { ...run, ...changes }, events: [] }));
+      },
+      note: (text, detail) => {
+        signal.throwIfAborted();
+        const events = [{ kind: "note", text, detail: detail ?? null }] as const;
+        this.#change(id, (run) => ({ run, events }));
+      },
+      events: () => readRun(this.#db, id)?.events ?? [],
+    };
+  }
+
+  #after(run: Run, outcome: Outcome): Change | undefined {
+    // Stopped in the meantime. Only a merge still counts, because GitHub has done it.
+    if (run.status === "stopped" && outcome.kind !== "merged") return undefined;
+    const facts = { now: clock.now(), foundIn: this.#foundIn(run.id) };
+    try {
+      return next(run, outcome, facts);
+    } catch (error) {
+      // A mistake in the stage, which another try would make again.
+      return next(run, { kind: "stuck", reason: (error as Error).message }, facts);
+    }
+  }
+
+  /** The stage that had the latest findings. */
+  #foundIn(id: number): Stage | undefined {
+    return this.#db
+      .prepare<[number], Stage>(
+        "SELECT stage FROM run_events WHERE run_id = ? AND kind = 'findings' ORDER BY id DESC",
+      )
+      .pluck()
+      .get(id);
+  }
+
+  /** Saves what `fn` makes of the run as it is now, unless that is nothing. */
+  #change(id: number, fn: (run: Run) => Change | undefined): void {
+    const ended = write(this.#db, () => {
+      const before = readRun(this.#db, id)?.run;
+      if (!before) throw new Error(`there is no run ${id}`);
+      const change = fn(before);
+      if (!change || (change.events.length === 0 && isDeepStrictEqual(change.run, before))) {
+        return false;
+      }
+      const columns = Object.keys(before).map((column) => `${column} = @${column}`);
+      this.#db.prepare(`UPDATE runs SET ${columns.join(", ")} WHERE id = @id`).run(change.run);
+      this.#tell(id, before.stage, change.events);
+      return change.run.ended_at !== null && change.run.status !== before.status;
+    });
+    // When this process dies first, the next one does it: the runner refreshes when it starts.
+    if (ended) this.#refresh().catch((error: Error) => console.error(error.message));
+  }
+
+  /** Saves the events of a change, and signals it. */
+  #tell(id: number, stage: Stage, events: readonly NewEvent[]): void {
+    const save = this.#db.prepare(
+      "INSERT INTO run_events (run_id, at, stage, kind, text, detail) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    for (const { kind, text, detail } of events) {
+      save.run(id, clock.now(), stage, kind, text, detail);
+    }
+    signal(this.#db, "run", id);
+  }
+}
