@@ -38,6 +38,18 @@ export const CommandAnswer = z.discriminatedUnion("ok", [
 ]);
 export type CommandAnswer = z.infer<typeof CommandAnswer>;
 
+/** A feature of a project, as its item file describes it. */
+export const Feature = z.object({
+  id: z.string(),
+  title: z.string(),
+  group: z.enum(["ready", "not_ready", "done"]),
+  /** Why it is not ready. Null in the other groups. */
+  reason: z.string().nullable(),
+  /** The whole item file, its header included. */
+  body: z.string(),
+});
+export type Feature = z.infer<typeof Feature>;
+
 /** What a device sends to be paired. */
 export const PairRequest = z.object({
   code: z.string().max(100),
