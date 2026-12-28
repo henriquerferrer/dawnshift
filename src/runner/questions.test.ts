@@ -261,6 +261,10 @@ test("an undo and a send in two processes at the same moment: exactly one takes 
   try {
     await runner.ask({ do: "start", at: 0, now });
     let sends = 0;
+    // How much later than the send the undo starts, in milliseconds. The send does more before it
+    // writes. After a round that the undo won it starts a little later, and otherwise a little earlier,
+    // so that they meet on a slow machine too.
+    let later = 0;
     for (let round = 0; round < 100; round++) {
       now += 60 * SECOND;
       const id = readWaiting(db).questions[0]?.id as number;
@@ -269,9 +273,7 @@ test("an undo and a send in two processes at the same moment: exactly one takes 
       const due = now + 10 * SECOND;
       // By the clock each of them comes just in time.
       const [undone] = await Promise.all([
-        // The send does more before it writes, so an undo that starts with it mostly wins. It starts up
-        // to 0.9 milliseconds later, so that each of them wins some rounds.
-        app.ask({ do: "undo", id, at: at + (round % 10) / 10, now: due - 1 }),
+        app.ask({ do: "undo", id, at: at + later, now: due - 1 }),
         runner.ask({ do: "look", at, now: due }),
       ]);
       const row = db.prepare("SELECT answer, sent_at FROM questions WHERE id = ?").get(id);
@@ -279,8 +281,11 @@ test("an undo and a send in two processes at the same moment: exactly one takes 
         undone.done ? { answer: null, sent_at: null } : { answer: "Cocoa", sent_at: due },
       );
       if (!undone.done) sends++;
+      later += undone.done ? 0.1 : -0.1;
       expect(kinds()?.filter((kind) => kind === "answer").length, `round ${round}`).toBe(sends);
     }
+    expect(sends, "the undo won some rounds").toBeLessThan(100);
+    expect(sends, "the send won some rounds").toBeGreaterThan(0);
   } finally {
     await Promise.all([app.stop(), runner.stop()]);
   }
