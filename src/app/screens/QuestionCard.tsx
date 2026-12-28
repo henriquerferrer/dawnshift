@@ -34,38 +34,49 @@ const shown = (answer: string, options: Option[]) =>
 
 const number = (value: number) => value.toLocaleString("en-US");
 
-/**
- * Keeps the focus in the card. When the part that has the focus is replaced, the next part takes it.
- * `target` is what gets it: the part itself, unless given. If no part follows, `focusLost` stays
- * true, and the screen sees to it.
- */
-function useFocusHandover(
-  focusLost: RefObject<boolean>,
-  part: RefObject<HTMLElement | null>,
-  target: () => HTMLElement | null | undefined = () => part.current,
-): void {
-  // biome-ignore lint/correctness/useExhaustiveDependencies: it is about the part coming and going
+/** Safari does not focus a button that is tapped, and the focus could not be handed on. */
+const takeFocus = ({ currentTarget }: { currentTarget: HTMLElement }) => currentTarget.focus();
+
+/** Sets `focusLost` when the part goes while it has the focus, for what stays to take it. */
+function useFocusGoing(focusLost: RefObject<boolean>, part: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const element = part.current;
-    if (focusLost.current) {
-      focusLost.current = false;
-      target()?.focus();
-    }
     return () => {
       if (element?.contains(document.activeElement)) focusLost.current = true;
     };
-  }, []);
+  }, [focusLost, part]);
 }
 
-/** Safari does not focus a button that is tapped, and the focus could not be handed on. */
-const takeFocus = ({ currentTarget }: { currentTarget: HTMLElement }) => currentTarget.focus();
+/** The reply was lost, so neither "saved" nor "not saved" is known. If it was, the list shows it. */
+const NO_REPLY =
+  "No reply came, so it may be that your answer was not saved. Check the connection, then try again.";
+
+/** For an answer that came second to one that was undone before the page read it. */
+const TAKEN_BACK: Problem = {
+  at: "options",
+  words: "Another device answered first and took it back. Your answer was not sent.",
+};
+
+/** A little more than the time to undo, so that the answer is normally sent and the card gone. */
+const LATE = UNDO_FOR + 2000;
+
+const SAID = {
+  going: "Continuing in a few seconds.",
+  late: "Your answer is saved. The run continues when the runner picks it up.",
+  no_reply:
+    "No reply came, so it may be that the answer was not taken back. Check the connection, then try again.",
+  too_late: "It is too late to undo. The run continues with this answer.",
+  // Refused, and then the list could not be read: another device may have undone it first.
+  refused: "The answer could not be undone, and what became of it could not be read.",
+};
 
 type Props = {
   question: OpenQuestion;
   /** Whether the question is still in the list. */
   open: boolean;
-  /** Hears whether the card has something of the owner's that was not sent, and must stay. */
+  /** Hears whether the card has something to tell the owner, and must stay. */
   onHold: (question: OpenQuestion, holds: boolean) => void;
+  /** Set when the card goes while it has the focus. */
   focusLost: RefObject<boolean>;
 };
 
@@ -74,39 +85,116 @@ export function QuestionCard({ question, open, onHold, focusLost }: Props) {
   const { id, answer, options, prompt } = question;
   const queryClient = useQueryClient();
   const heading = useId();
+  const label = useId();
   const [text, setText] = useState("");
   const [writing, setWriting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const [refusal, setRefusal] = useState<Refusal>();
-  /** The last answer from this page that was saved. */
-  const [saved, setSaved] = useState<string>();
+  /** The last answer sent from this page, whatever became of it. */
+  const [mine, setMine] = useState<string>();
+  /** Whether the reply to it was lost, and the list has not shown an answer since. */
+  const [lost, setLost] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  /** What came of an Undo that did not work. */
+  const [undo, setUndo] = useState<"no_reply" | "too_late" | "refused">();
+  const answered = answer !== null;
+  const late = useLate(answered);
 
-  const unsent = /\S/.test(text) && (answer === null || answer !== saved);
-  const holds = unsent || (refusal !== undefined && answer === null);
+  // An answer in the list settles what was not known, also for when it is undone later.
+  if (answered && problem) setProblem(undefined);
+  if (answered && lost) {
+    setLost(false);
+    if (answer !== mine) setRefusal({ ok: false, reason: "answered", answer });
+  }
+  if (!answered && undo) setUndo(undefined);
+
+  const unsent = /\S/.test(text) && (!answered || (answer !== mine && answer !== text));
+  const notUndone = undo === "too_late" || undo === "refused";
+  // While a reply is on its way too, or a refusal could come to a card that is gone.
+  const holds = busy || undoing || unsent || lost || refusal !== undefined || notUndone;
   useEffect(() => onHold(question, holds), [onHold, question, holds]);
 
-  const readAgain = () => queryClient.invalidateQueries({ queryKey: waitingQuery.queryKey });
+  const group = useRef<HTMLDivElement>(null);
+  useFocusGoing(focusLost, group);
+  const partLost = useRef(false);
+  // Runs after the effects of the parts: here the next part did not take the focus.
+  useLayoutEffect(() => {
+    if (!partLost.current) return;
+    partLost.current = false;
+    group.current?.focus();
+  });
+
+  /** Shows what a reply said of the question, because the read that follows can fail. */
+  function learn(now: OpenQuestion | undefined) {
+    queryClient.setQueryData(
+      waitingQuery.queryKey,
+      (list) =>
+        list && {
+          ...list,
+          questions: list.questions.flatMap((other) =>
+            other.id !== id ? [other] : now ? [now] : [],
+          ),
+        },
+    );
+    // The question may have left the list already. Then the card is all that has it.
+    onHold(now ?? question, true);
+  }
+
+  /** Reads the list again. False when that did not work: what the page shows may then be old. */
+  async function readAgain(): Promise<boolean> {
+    const reads = () => queryClient.getQueryState(waitingQuery.queryKey)?.dataUpdateCount;
+    const before = reads();
+    await queryClient.invalidateQueries({ queryKey: waitingQuery.queryKey });
+    return reads() !== before;
+  }
 
   async function send(request: AnswerRequest) {
     const at = "option" in request ? "options" : "text";
+    const sent = "option" in request ? request.option : request.text;
     setBusy(true);
     setProblem(undefined);
     setRefusal(undefined);
+    setLost(false);
+    setMine(sent);
     try {
       const result = await answerQuestion({ data: request });
-      if (result.ok) setSaved("option" in request ? request.option : request.text);
-      else if (result.reason === "not_offered") {
+      // An answer whose reply was lost, sent again, is refused with itself.
+      if (result.ok || (result.reason === "answered" && result.answer === sent)) {
+        learn({ ...question, answer: sent });
+      } else if (result.reason === "not_offered") {
         setProblem({ at, words: "This question no longer has that answer. Choose another." });
-      } else setRefusal(result);
-      await readAgain();
+      } else {
+        setRefusal(result);
+        learn(result.reason === "answered" ? { ...question, answer: result.answer } : undefined);
+      }
     } catch {
-      const words = "Your answer was not saved. Check the connection, then try again.";
-      setProblem({ at, words });
+      setProblem({ at, words: NO_REPLY });
+      setLost(true);
     }
+    await readAgain();
     setBusy(false);
   }
 
+  async function takeBack() {
+    setUndoing(true);
+    setUndo(undefined);
+    try {
+      if (await undoAnswer({ data: { id } })) {
+        setRefusal(undefined);
+        setMine(undefined);
+        learn({ ...question, answer: null });
+        await readAgain();
+      } else setUndo((await readAgain()) ? "too_late" : "refused");
+    } catch {
+      setUndo("no_reply");
+      await readAgain();
+    }
+    setUndoing(false);
+  }
+
+  const closed = refusal?.reason === "closed" || (!open && !busy && !undoing);
+  const said = undo ?? (late ? "late" : "going");
   return (
     <section aria-labelledby={heading}>
       <Card>
@@ -121,47 +209,141 @@ export function QuestionCard({ question, open, onHold, focusLost }: Props) {
         >
           {prompt}
         </h2>
-        {!open || refusal?.reason === "closed" ? (
-          <Closed
-            refusal={refusal}
-            options={options}
-            text={unsent ? text : ""}
-            onClose={() => onHold(question, false)}
-            focusLost={focusLost}
-          />
-        ) : answer !== null ? (
-          <Answered
-            id={id}
-            words={shown(answer, options)}
-            already={refusal !== undefined}
-            onUndone={() => setRefusal(undefined)}
-            readAgain={readAgain}
-            focusLost={focusLost}
-          />
-        ) : (
-          <Answers
-            question={question}
-            busy={busy}
-            problem={problem ?? (refusal && !busy ? TAKEN_BACK : undefined)}
-            text={text}
-            onText={setText}
-            writing={writing}
-            onWriting={setWriting}
-            onSend={send}
-            onProblem={setProblem}
-            focusLost={focusLost}
-          />
-        )}
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for the parts of a form */}
+        <div
+          ref={group}
+          tabIndex={-1}
+          role="group"
+          aria-labelledby={label}
+          className="flex flex-col gap-3.5"
+        >
+          {/* One notice that stays and changes its words, so that a screen reader hears them. */}
+          <Notice
+            kind={answered && !closed ? "done" : "information"}
+            action={
+              answered &&
+              !closed &&
+              (said === "going" || said === "no_reply") && (
+                <Undo busy={undoing} onUndo={() => void takeBack()} focusLost={partLost} />
+              )
+            }
+          >
+            <span id={label} className="flex flex-col gap-1">
+              {closed ? (
+                <span className="whitespace-pre-line">
+                  {notUndone ? (
+                    "It is too late to undo. The answer was sent, or the run was stopped."
+                  ) : (
+                    <WhyClosed
+                      refusal={refusal}
+                      answer={answer && shown(answer, options)}
+                      lost={lost}
+                    />
+                  )}
+                </span>
+              ) : answered ? (
+                <>
+                  <span className="whitespace-pre-line">
+                    {refusal && "Already answered: "}
+                    <strong className="font-semibold">{shown(answer, options)}</strong>
+                  </span>
+                  <span>{SAID[said]}</span>
+                </>
+              ) : (
+                <span>
+                  The run is paused in the {LOOKS[question.stage].words} stage until you answer.
+                </span>
+              )}
+            </span>
+          </Notice>
+          {closed ? (
+            <>
+              {unsent && (
+                <div className="flex flex-col gap-1.5">
+                  <p className="text-control font-semibold">What you wrote</p>
+                  <p className="text-reading text-body whitespace-pre-line wrap-anywhere">{text}</p>
+                </div>
+              )}
+              <Button onClick={() => onHold(question, false)}>Close</Button>
+            </>
+          ) : (
+            !answered && (
+              <Answers
+                question={question}
+                busy={busy}
+                problem={problem ?? (refusal && !busy ? TAKEN_BACK : undefined)}
+                text={text}
+                onText={setText}
+                writing={writing}
+                onWriting={setWriting}
+                onSend={send}
+                onProblem={setProblem}
+                focusLost={partLost}
+              />
+            )
+          )}
+        </div>
       </Card>
     </section>
   );
 }
 
-/** For an answer that came second to one that was undone before the page read it. */
-const TAKEN_BACK: Problem = {
-  at: "options",
-  words: "Another device answered first and took it back. Your answer was not sent.",
-};
+/**
+ * Whether the answer has been there for so long that it should have been sent. Counted here, because
+ * the clock of a phone may differ from the one that `send_at` is from.
+ */
+function useLate(answered: boolean): boolean {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!answered) return;
+    const timer = setTimeout(() => setLate(true), LATE);
+    return () => {
+      clearTimeout(timer);
+      setLate(false);
+    };
+  }, [answered]);
+  return late;
+}
+
+type UndoProps = { busy: boolean; onUndo: () => void; focusLost: RefObject<boolean> };
+
+function Undo({ busy, onUndo, focusLost }: UndoProps) {
+  const button = useRef<HTMLButtonElement>(null);
+  useFocusGoing(focusLost, button);
+  return (
+    <Button
+      ref={button}
+      busy={busy}
+      onClick={(event) => {
+        takeFocus(event);
+        onUndo();
+      }}
+    >
+      Undo
+    </Button>
+  );
+}
+
+type WhyClosedProps = { refusal: Refusal | undefined; answer: string | null; lost: boolean };
+
+/** For a question that closed while the owner was busy with it. */
+function WhyClosed({ refusal, answer, lost }: WhyClosedProps) {
+  // Without an answer now, the one that came first was taken back.
+  if (refusal?.reason === "answered" && answer) {
+    return (
+      <>
+        Already answered: <strong className="font-semibold">{answer}</strong> Your answer was not
+        sent.
+      </>
+    );
+  }
+  if (refusal?.reason === "closed")
+    return "The run was stopped, which closed this question. Your answer was not sent.";
+  if (lost) {
+    return "This question is no longer open. No reply came to your answer, so it may have been sent.";
+  }
+  return "This question is no longer open. It was answered on another device, or the run was stopped. Your answer was not sent.";
+}
 
 type AnswersProps = {
   question: OpenQuestion;
@@ -177,7 +359,7 @@ type AnswersProps = {
 };
 
 function Answers({
-  question: { id, options, stage },
+  question: { id, options },
   busy,
   problem,
   text,
@@ -190,7 +372,13 @@ function Answers({
 }: AnswersProps) {
   const part = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
-  useFocusHandover(focusLost, part, () => part.current?.querySelector("button"));
+  useFocusGoing(focusLost, part);
+  // After Undo the first answer takes the focus.
+  useLayoutEffect(() => {
+    if (!focusLost.current) return;
+    focusLost.current = false;
+    part.current?.querySelector("button")?.focus();
+  }, [focusLost]);
   // A tap before the page has started would do nothing, and not say so.
   const off = !useHydrated() || busy;
 
@@ -238,7 +426,6 @@ function Answers({
 
   return (
     <div ref={part} className="flex flex-col gap-3.5">
-      <Notice>The run is paused in the {LOOKS[stage].words} stage until you answer.</Notice>
       <div className="flex flex-col gap-2">
         {recommended && option(recommended)}
         {others.map(option)}
@@ -286,135 +473,4 @@ function Answers({
 function fieldOf(form: HTMLFormElement | null): HTMLElement | undefined {
   const field = form?.elements.namedItem("text");
   return field instanceof HTMLElement ? field : undefined;
-}
-
-/** A little more than the time to undo, so that the answer is normally sent and the card gone. */
-const LATE = UNDO_FOR + 2000;
-
-type AnsweredProps = {
-  id: number;
-  words: string;
-  /** Whether the owner sent another answer, which came second. */
-  already: boolean;
-  onUndone: () => void;
-  readAgain: () => Promise<void>;
-  focusLost: RefObject<boolean>;
-};
-
-function Answered({ id, words, already, onUndone, readAgain, focusLost }: AnsweredProps) {
-  const label = useId();
-  const part = useRef<HTMLDivElement>(null);
-  useFocusHandover(focusLost, part);
-  const [busy, setBusy] = useState(false);
-  const [state, setState] = useState<"going" | "not_undone" | "too_late" | "late">("going");
-
-  // Undo goes, and the focus must not go with it.
-  const withoutUndo = (next: "too_late" | "late") => {
-    if (part.current?.contains(document.activeElement)) part.current.focus();
-    setState(next);
-  };
-  // Counted here, because the clock of a phone may differ from the one that `send_at` is from.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once, from when the answer is shown
-  useEffect(() => {
-    const timer = setTimeout(() => withoutUndo("late"), LATE);
-    return () => clearTimeout(timer);
-  }, []);
-
-  async function undo() {
-    setBusy(true);
-    try {
-      if (await undoAnswer({ data: { id } })) onUndone();
-      else withoutUndo("too_late");
-      await readAgain();
-    } catch {
-      setState("not_undone");
-    }
-    setBusy(false);
-  }
-
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset is for the parts of a form
-    <div ref={part} tabIndex={-1} role="group" aria-labelledby={label}>
-      <Notice
-        kind="done"
-        action={
-          (state === "going" || state === "not_undone") && (
-            <Button
-              busy={busy}
-              onClick={(event) => {
-                takeFocus(event);
-                void undo();
-              }}
-            >
-              Undo
-            </Button>
-          )
-        }
-      >
-        <span id={label} className="flex flex-col gap-1">
-          <span className="whitespace-pre-line">
-            {already && "Already answered: "}
-            <strong className="font-semibold">{words}</strong>
-          </span>
-          <span>{SAID[state]}</span>
-        </span>
-      </Notice>
-    </div>
-  );
-}
-
-const SAID = {
-  going: "Continuing in a few seconds.",
-  not_undone: "The answer could not be taken back. Check the connection, then try again.",
-  too_late: "It is too late to undo. The run continues with this answer.",
-  late: "Your answer is saved. The run continues when the runner picks it up.",
-};
-
-type ClosedProps = {
-  refusal: Refusal | undefined;
-  options: Option[];
-  /** What the owner typed and did not send. */
-  text: string;
-  onClose: () => void;
-  focusLost: RefObject<boolean>;
-};
-
-/** For a question that closed while the owner was busy with it. */
-function Closed({ refusal, options, text, onClose, focusLost }: ClosedProps) {
-  const label = useId();
-  const part = useRef<HTMLDivElement>(null);
-  useFocusHandover(focusLost, part);
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset is for the parts of a form
-    <div
-      ref={part}
-      tabIndex={-1}
-      role="group"
-      aria-labelledby={label}
-      className="flex flex-col gap-3.5"
-    >
-      <Notice>
-        <span id={label} className="whitespace-pre-line">
-          {refusal?.reason === "answered" ? (
-            <>
-              Already answered:{" "}
-              <strong className="font-semibold">{shown(refusal.answer, options)}</strong>
-            </>
-          ) : refusal ? (
-            "The run was stopped, which closed this question."
-          ) : (
-            "This question is no longer open. It was answered on another device, or the run was stopped."
-          )}{" "}
-          Your answer was not sent.
-        </span>
-      </Notice>
-      {text && (
-        <div className="flex flex-col gap-1.5">
-          <p className="text-control font-semibold">What you wrote</p>
-          <p className="text-reading text-body whitespace-pre-line wrap-anywhere">{text}</p>
-        </div>
-      )}
-      <Button onClick={onClose}>Close</Button>
-    </div>
-  );
 }

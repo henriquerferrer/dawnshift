@@ -13,7 +13,7 @@ import { QuestionCard } from "./QuestionCard.tsx";
 /** What needs the owner: a question to answer here, or a stuck run to look at. */
 export function Waiting() {
   const { questions, stuck } = useSuspenseQuery(waitingQuery).data;
-  // Questions with something of the owner's that was not sent. Their cards stay when they close.
+  // Questions whose card has something to tell the owner, or may soon. It stays when they close.
   const [held, setHeld] = useState<OpenQuestion[]>([]);
   const hold = useCallback(
     (question: OpenQuestion, holds: boolean) =>

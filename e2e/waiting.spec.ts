@@ -1,6 +1,6 @@
 // The Waiting screen, with a question in the database as the runner saves it. No runner is started:
 // the tests send and close through the functions that the runner uses.
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import type { Question } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { answerQuestion, undoAnswer } from "../src/core/questions.ts";
@@ -47,6 +47,46 @@ async function open(app: App, page: Page, address = "/waiting"): Promise<void> {
 
 /** Keeps the page from hearing of changes, as when they come at the moment of a tap. */
 const deafen = (page: Page) => page.route("**/api/events", () => {});
+
+const FUNCTIONS = "**/_serverFn/**";
+
+/** Lets reads of the list fail, while answers and Undo arrive. Returns a way to end that. */
+async function failReads(page: Page): Promise<() => Promise<void>> {
+  const fail = (route: Route) =>
+    route.request().method() === "GET" ? route.fulfill({ status: 500 }) : route.fallback();
+  await page.route(FUNCTIONS, fail);
+  return () => page.unroute(FUNCTIONS, fail);
+}
+
+/** Lets answers and Undo reach the app, and drops its reply. Returns a way to end that. */
+async function loseReplies(page: Page): Promise<() => Promise<void>> {
+  const lose = async (route: Route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fetch();
+    await route.abort();
+  };
+  await page.route(FUNCTIONS, lose);
+  return () => page.unroute(FUNCTIONS, lose);
+}
+
+/**
+ * Holds the next answer or Undo until `change` is made and the page shows the list from after it, so
+ * that the page hears of the change before it hears that it was refused.
+ */
+async function overtake(page: Page, change: () => void | Promise<void>): Promise<void> {
+  await page.route(FUNCTIONS, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const read = page.waitForResponse(
+      (response) => response.url().includes("/_serverFn/") && response.request().method() === "GET",
+    );
+    await change();
+    await (await read).finished();
+    await expect(inNavigation(page)).toHaveText(/^Waiting\s*$/);
+    await route.fallback();
+  });
+}
+
+const failed = (page: Page) => main(page).getByText("This screen could not be loaded.");
 
 /** Sends the answer when it is due, as the runner's loop does. */
 async function sendWhenDue(db: Db): Promise<void> {
@@ -190,6 +230,243 @@ test("an answer that is empty, too long or not received stays in the field with 
   await button(page, "Send").click();
   await expect(undo(page)).toBeVisible();
   expect(savedAnswer(db)).toBe("Use two addresses.");
+});
+
+test("an answer whose reply is lost is shown as saved, and leaves when it is sent", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await own(page).click();
+  await field(page).fill("Use two addresses.");
+  await loseReplies(page);
+  await button(page, "Send").click();
+  await expect(undo(page)).toBeVisible();
+  await expect(main(page)).not.toContainText("Already answered");
+  expect(savedAnswer(db)).toBe("Use two addresses.");
+  await sendWhenDue(db);
+  await expect(nothing(page)).toBeVisible();
+  await expect(main(page)).not.toContainText("not sent");
+});
+
+test("after a lost reply, Undo brings the answers back without a word of the loss", async ({
+  app,
+  db,
+  page,
+}) => {
+  ask(db);
+  await open(app, page);
+  const restore = await loseReplies(page);
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await restore();
+  await undo(page).click();
+  await expect(recommended(page)).toBeFocused();
+  expect(savedAnswer(db)).toBeNull();
+  await expect(main(page)).not.toContainText("not saved");
+  await expect(main(page)).not.toContainText("not sent");
+});
+
+test("a question that goes after a lost reply does not say that the answer was not sent", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await loseReplies(page);
+  const readsWork = await failReads(page);
+  await recommended(page).click();
+  await expect(main(page)).toContainText("No reply came");
+  await expect.poll(() => savedAnswer(db)).toBe(RECOMMENDED);
+  await sendWhenDue(db);
+  await readsWork();
+  await expect(main(page)).toContainText("no longer open", { timeout: 20_000 });
+  await expect(main(page)).toContainText("may have been sent");
+  await expect(main(page)).not.toContainText("was not sent");
+  await button(page, "Close").click();
+  await expect(nothing(page)).toBeVisible();
+});
+
+test("an answer and Undo show what became of them when the list cannot be read", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await failReads(page);
+  const unread = main(page).getByText("What waits for you could not be read.");
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await expect(own(page)).toHaveCount(0);
+  await expect(unread).toBeVisible({ timeout: 20_000 });
+  await expect(undo(page)).toBeVisible();
+  await expect(main(page)).toContainText("Yes, edit the test");
+  expect(savedAnswer(db)).toBe(RECOMMENDED);
+
+  await undo(page).click();
+  await expect(recommended(page)).toBeFocused();
+  await expect(undo(page)).toHaveCount(0);
+  expect(savedAnswer(db)).toBeNull();
+  await expect(unread).toBeVisible({ timeout: 20_000 });
+  await expect(main(page)).not.toContainText("too late");
+  await expect(main(page)).not.toContainText("not sent");
+  // The answers work again.
+  await button(page, /^Drop the index/).click();
+  await expect(undo(page)).toBeVisible();
+  expect(savedAnswer(db)).toBe("Drop the index");
+});
+
+test("a refused answer shows the one that won when the list cannot be read", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const id = ask(db);
+  await deafen(page);
+  await app.start();
+  await page.goto(`${app.url}/waiting`);
+  await failReads(page);
+  answerQuestion(db, { id, option: "Drop the index" });
+  await recommended(page).click();
+  await expect(main(page)).toContainText("Already answered: Drop the index");
+  await expect(main(page).getByText("What waits for you could not be read.")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(main(page)).toContainText("Already answered: Drop the index");
+  await expect(main(page)).not.toContainText("took it back");
+});
+
+test("a refused Undo claims nothing of the run when the list cannot be read", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const id = ask(db);
+  await deafen(page);
+  await app.start();
+  await page.goto(`${app.url}/waiting`);
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  // Undone on another device, which this page has not heard.
+  undoAnswer(db, id);
+  await failReads(page);
+  await undo(page).click();
+  await expect(main(page)).toContainText("could not be undone", { timeout: 20_000 });
+  await expect(main(page)).not.toContainText("The run continues");
+});
+
+test("a tap on an answer is told that the run was stopped, though the list says so first", async ({
+  app,
+  db,
+  page,
+}) => {
+  ask(db);
+  await open(app, page);
+  await overtake(page, () => closeQuestion(db, RUN));
+  await recommended(page).click();
+  await expect(main(page)).toContainText("The run was stopped");
+  await expect(main(page)).toContainText("Your answer was not sent.");
+  await expect(focused(page)).toBeVisible();
+  await button(page, "Close").click();
+  await expect(nothing(page)).toBeVisible();
+});
+
+test("a tap on Undo is told that it is too late, though the list says so first", async ({
+  app,
+  db,
+  page,
+}) => {
+  ask(db);
+  await open(app, page);
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await overtake(page, () => {
+    write(db, () => db.prepare("UPDATE questions SET send_at = 1").run());
+    return sendWhenDue(db);
+  });
+  await undo(page).click();
+  await expect(main(page)).toContainText("too late to undo");
+  await expect(main(page)).not.toContainText("Your answer was not sent.");
+  await expect(focused(page)).toBeVisible();
+  await button(page, "Close").click();
+  await expect(nothing(page)).toBeVisible();
+});
+
+test("a tap on Waiting when reads fail keeps the screen and the text", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await own(page).click();
+  await field(page).fill("Use two addresses.");
+  await failReads(page);
+  await inNavigation(page).click();
+  // Long enough for a read that fails to have replaced the screen.
+  await page.waitForTimeout(1000);
+  await expect(failed(page)).toHaveCount(0);
+  await expect(field(page)).toHaveValue("Use two addresses.");
+});
+
+test("Waiting opened again waits for its list, and cannot fail once it is there", async ({
+  app,
+  db,
+  page,
+}) => {
+  ask(db);
+  await open(app, page);
+  await page.getByRole("link", { name: "Runs" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Runs");
+  let fail = () => {};
+  const held = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  await page.route(FUNCTIONS, async (route) => {
+    await held;
+    await route.fulfill({ status: 500 });
+  });
+  await inNavigation(page).click();
+  await expect(main(page).locator("[data-state=loading]")).toBeVisible();
+  await expect(own(page)).toBeHidden();
+  fail();
+  await expect(failed(page)).toBeVisible();
+});
+
+test("a screen reader is told of an answer and of the end from a place that stays", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const id = ask(db);
+  await open(app, page);
+  await own(page).click();
+  await field(page).fill("Use two addresses.");
+  await field(page).blur();
+  const region = await main(page)
+    .getByRole("status")
+    .filter({ hasText: "The run is paused" })
+    .elementHandle();
+  answerQuestion(db, { id, option: "Drop the index" });
+  await expect(undo(page)).toBeVisible();
+  expect(await region?.textContent()).toContain("Drop the index");
+  await sendWhenDue(db);
+  await expect(button(page, "Close")).toBeVisible();
+  expect(await region?.textContent()).toContain("no longer open");
+  expect(await region?.evaluate((element) => element.isConnected)).toBe(true);
 });
 
 test("a question that was answered on another device shows that answer", async ({
