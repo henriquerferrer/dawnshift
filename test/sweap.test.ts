@@ -19,6 +19,14 @@ const NOT_OF_A_SCRIPT = ["hooks-manifest", "mcp-manifest", "reviewer-agent"];
  */
 const UNSTEADY_ON_LINUX = ["pre-merge-gate", "stop-failure-notify", "sweap-merge"];
 
+/**
+ * GitHub tells each of its jobs which repository, branch and commit it is for. The suites make up
+ * their own, and one case of ci-lane needs there to be none.
+ */
+const OUTSIDE_GITHUB = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith("GITHUB_")),
+);
+
 test("the lists name suites that exist", () => {
   expect(SUITES).toEqual(expect.arrayContaining([...NOT_OF_A_SCRIPT, ...UNSTEADY_ON_LINUX]));
 });
@@ -33,7 +41,7 @@ for (const suite of SUITES.filter((name) => !NOT_OF_A_SCRIPT.includes(name))) {
   const options = { skip, concurrent: true, timeout: 60 * 60_000 };
   test(`${suite} passes`, options, async () => {
     const env = {
-      ...process.env,
+      ...OUTSIDE_GITHUB,
       // Its made-up alerts are not for the owner.
       SWEAP_NOTIFY_HOOK: "/dev/null",
       // Each case of post-merge-auditcheck lasts this many seconds, and otherwise 28.
