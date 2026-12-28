@@ -1,0 +1,147 @@
+// A project with a pull request on a made-up GitHub, for the tests in this folder.
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Fixture, item, put } from "../projects/fixture.ts";
+import type { Programs } from "./driver.ts";
+
+export const PR = 7;
+export const HEAD = "a".repeat(40);
+export const CI = ".github/workflows/ci.yml";
+export const REVIEW = ".github/workflows/claude-review.yml";
+const SWEAP = resolve("vendor/sweap");
+
+export type Job = {
+  id: number;
+  name: string;
+  conclusion: string | null;
+  /** What GitHub shows beside the job. */
+  says?: string[];
+};
+export type WorkflowRun = {
+  id: number;
+  path: string;
+  head_sha: string;
+  event: "pull_request";
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  created_at: string;
+  run_started_at: string;
+  jobs: Job[];
+};
+export type GitHub = {
+  pr: {
+    state: "OPEN" | "CLOSED" | "MERGED";
+    headRefOid: string;
+    baseRefName: string;
+    mergeStateStatus: string;
+    checks: { name: string; conclusion: string }[];
+    files: { path: string }[];
+  };
+  /** How many commits of the default branch the pull request lacks. */
+  behind: number;
+  workflows: Record<string, string>;
+  runs: WorkflowRun[];
+  /** How the newest run of a workflow on the default branch ended, when that is not `success`. */
+  onMain: Record<string, string>;
+  /** What becomes of a run that is run again. */
+  afterRerun: Partial<WorkflowRun>;
+  /** The repository and the branch that a merge brings to the default branch there. */
+  lands?: [string, string];
+  down: boolean;
+  /** How long each answer takes, in milliseconds. */
+  slow: number;
+};
+
+let lastId = 100;
+
+/** A run of a workflow on the pull request's head, which failed if one of its jobs did. */
+export function runOf(path: string, ...jobs: Omit<Job, "id">[]): WorkflowRun {
+  const now = new Date().toISOString();
+  return {
+    id: ++lastId,
+    path,
+    head_sha: HEAD,
+    event: "pull_request",
+    status: "completed",
+    conclusion: jobs.some(({ conclusion }) => conclusion === "failure") ? "failure" : "success",
+    run_attempt: 1,
+    created_at: now,
+    run_started_at: now,
+    jobs: jobs.map((job) => ({ id: ++lastId, ...job })),
+  };
+}
+
+export class MergeFixture extends Fixture {
+  readonly #file = join(this.root, "github.json");
+  /** The copied scripts, in a place where they take their `gh` and their waiting from a test. */
+  readonly sweap = join(this.root, "sweap");
+  readonly programs: Programs;
+
+  constructor() {
+    super();
+    this.commit(item("F1.1"));
+    cpSync(SWEAP, this.sweap, { recursive: true });
+    const hooks = join(this.sweap, "hooks");
+    writeFileSync(join(hooks, ".sweap-merge-test-seams"), "");
+    const gh = join(this.root, "bin", "gh");
+    mkdirSync(join(this.root, "bin"));
+    const answer = fileURLToPath(new URL("./gh.worker.ts", import.meta.url));
+    const script = `#!/bin/sh\nexec '${process.execPath}' '${answer}' '${this.#file}' "$@"\n`;
+    writeFileSync(gh, script, { mode: 0o755 });
+    // The scripts look for programs beside `gh` first. On a Mac they would show a real alert.
+    writeFileSync(join(this.root, "bin", "osascript"), "#!/bin/sh\n", { mode: 0o755 });
+    this.programs = {
+      hooks,
+      gh,
+      // One look at GitHub for each tick, instead of waiting there.
+      env: { SWEAP_MERGE_GH: gh, SWEAP_MERGE_MAX_ITER: "1", SWEAP_MERGE_GH_TIMEOUT: "60" },
+    };
+    this.github = {
+      pr: {
+        state: "OPEN",
+        headRefOid: HEAD,
+        baseRefName: "main",
+        mergeStateStatus: "CLEAN",
+        checks: [{ name: "test", conclusion: "SUCCESS" }],
+        files: [{ path: "src/a.ts" }, { path: "roadmap/F1.1.md" }],
+      },
+      behind: 0,
+      workflows: { [CI]: "on: pull_request\n" },
+      runs: [runOf(CI, { name: "test", conclusion: "success" })],
+      onMain: {},
+      afterRerun: {},
+      down: false,
+      slow: 0,
+    };
+  }
+
+  get github(): GitHub {
+    return JSON.parse(readFileSync(this.#file, "utf8"));
+  }
+
+  set github(github: GitHub) {
+    writeFileSync(this.#file, JSON.stringify(github));
+  }
+
+  /** Changes what GitHub answers from now on. */
+  onGitHub(change: (github: GitHub) => void): void {
+    const github = this.github;
+    change(github);
+    this.github = github;
+  }
+
+  /** What `gh` was asked so far. */
+  asked(...command: string[]): string[][] {
+    if (!existsSync(`${this.#file}.log`)) return [];
+    const lines = readFileSync(`${this.#file}.log`, "utf8").trim().split("\n");
+    const all: string[][] = lines.map((line) => JSON.parse(line));
+    return all.filter((args) => command.every((word, index) => args[index] === word));
+  }
+
+  /** Puts a script in the place of the driver. */
+  driver(script: string): void {
+    put(this.sweap, { "hooks/sweap-merge.sh": script });
+  }
+}

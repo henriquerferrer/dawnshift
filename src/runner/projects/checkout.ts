@@ -1,11 +1,17 @@
 // The one place that runs programs in Dawnshift's own clone of a project.
 import { execFile } from "node:child_process";
-import { existsSync, globSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Project } from "./project.ts";
 
 /** How long one command may take, in milliseconds. */
 export const TIME_LIMIT = 5 * 60_000;
+
+/** Where the merge driver (F1.21) keeps its notes, in the clone. */
+export const DRIVER_NOTES = ".claude/sweap-merge";
+/** How long the driver counts as alive after its last sign of life, in seconds. As in the driver. */
+const DRIVER_SILENCE = 130;
 
 /** Settings that hold for every git in the clone, whatever its own settings say. */
 const SETTINGS = {
@@ -93,9 +99,32 @@ export function inTurn<T>(fn: () => T | Promise<T>): Promise<T> {
  */
 export function withFreshCheckout<T>(project: Project, fn: () => T | Promise<T>): Promise<T> {
   return inTurn(async () => {
+    await untilNoDriver(project);
     await freshen(project);
     return fn();
   });
+}
+
+/**
+ * Waits for a merge driver that outlived the last runner. Its merge check still reads the folder,
+ * and could miss what it looks for while the files are written anew.
+ */
+async function untilNoDriver({ checkout }: Project): Promise<void> {
+  for (const lease of globSync(`${DRIVER_NOTES}/*.lock/info`, { cwd: checkout })) {
+    while (isHeld(join(checkout, lease))) await sleep(100);
+  }
+}
+
+function isHeld(lease: string): boolean {
+  try {
+    const info = readFileSync(lease, "utf8");
+    const read = (key: string) => Number(new RegExp(`^${key}=(\\d+)$`, "m").exec(info)?.[1]);
+    process.kill(read("pid"), 0);
+    return Date.now() / 1000 - read("heartbeat") <= DRIVER_SILENCE;
+  } catch {
+    // The driver has let go, or is gone.
+    return false;
+  }
 }
 
 async function freshen(project: Project): Promise<void> {
@@ -111,6 +140,10 @@ async function freshen(project: Project): Promise<void> {
   // Harmless when done already, so a first time that was cut short needs no care.
   await git(project, "init", "--quiet", "--template=");
   await git(project, "config", "remote.origin.url", repo);
+  // The merge driver and its git get none of the environment, so the clone has to say it too.
+  for (const [key, value] of Object.entries(SETTINGS)) {
+    await git(project, "config", "--replace-all", key, value);
+  }
   const remote = `refs/remotes/origin/${defaultBranch}`;
   await git(
     project,
@@ -126,6 +159,6 @@ async function freshen(project: Project): Promise<void> {
   // Without its index git takes no file for unchanged: it removes the files and writes them anew.
   // Not before the fetch, which can fail: the clone would be left as if each file were deleted.
   rmSync(join(own, "index"), { force: true });
-  await git(project, "clean", "--quiet", "-ffdx", "--exclude=/.claude/sweap-merge/");
+  await git(project, "clean", "--quiet", "-ffdx", `--exclude=/${DRIVER_NOTES}/`);
   await git(project, "checkout", "--quiet", "--force", "-B", defaultBranch, remote);
 }
