@@ -476,6 +476,8 @@ describe("a tick that outlives the runner", () => {
   test("is waited for, so that nothing changes under its merge check, and the answer is again", async () => {
     fixture.holdsAnswers = true;
     const driver = await leaveOneBehind();
+    const halfSaved = join(fixture.project.checkout, ".claude/sweap-merge/7.json.v99");
+    writeFileSync(halfSaved, "{}\n");
     fixture.commit({ "README.md": "New\n" });
     const seen: string[] = [];
     const watch = setInterval(() => {
@@ -489,12 +491,14 @@ describe("a tick that outlives the runner", () => {
     const waits = () => looks.mock.calls.filter(([pid]) => pid === driver).length;
     await expect.poll(waits, { timeout: 30_000 }).toBeGreaterThan(1);
     seen.push(fixture.read("README.md"));
+    expect(existsSync(halfSaved), "nothing is removed under a driver at work").toBe(true);
     looks.mockRestore();
     fixture.holdsAnswers = false;
     expect(await answer).toEqual({ kind: "again" });
     clearInterval(watch);
     expect(new Set(seen)).toEqual(new Set(["A project\n"]));
     expect(fixture.read("README.md")).toBe("New\n");
+    expect(existsSync(halfSaved)).toBe(false);
   });
 
   test("does not hold up anyone once it was killed too", async () => {

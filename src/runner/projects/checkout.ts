@@ -179,7 +179,7 @@ async function untilNoDriver({ checkout }: Project): Promise<void> {
   }
   // Notes that a driver was killed over before they were in place. The next one would stop at them.
   for (const notes of globSync(`${DRIVER_NOTES}/*.json.v*`, { cwd: checkout })) {
-    rmSync(join(checkout, notes), { force: true });
+    rmSync(join(checkout, notes), { recursive: true, force: true });
   }
 }
 
