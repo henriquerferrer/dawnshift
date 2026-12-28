@@ -170,12 +170,16 @@ async function dropProjectNotes(project: Project): Promise<void> {
 /**
  * Waits for a merge driver that outlived the last runner. Its merge check still reads the folder,
  * and could miss what it looks for while the files are written anew. It gets no more time than a
- * driver whose runner lives.
+ * driver whose runner lives. Then removes what a killed driver left half saved.
  */
 async function untilNoDriver({ checkout }: Project): Promise<void> {
   const end = clock.now() + TIME_LIMIT;
   for (const lease of globSync(`${DRIVER_NOTES}/*.lock/info`, { cwd: checkout })) {
     while (isHeld(join(checkout, lease)) && clock.now() < end) await sleep(100);
+  }
+  // Notes that a driver was killed over before they were in place. The next one would stop at them.
+  for (const notes of globSync(`${DRIVER_NOTES}/*.json.v*`, { cwd: checkout })) {
+    rmSync(join(checkout, notes), { recursive: true, force: true });
   }
 }
 
