@@ -40,7 +40,10 @@ beforeAll(async () => {
   fixture = new WorkFixture();
   fixture.describe({ allowedHosts: ALLOWED });
   writeFileSync(join(fixture.dir, "claude-token"), `${TOKEN}\r\n`);
-  host = createServer((socket) => socket.end("the Mac")).listen(0, "0.0.0.0");
+  host = createServer((socket) => {
+    // Who only looks whether it answers can be gone before it has.
+    socket.on("error", () => {}).end("the Mac");
+  }).listen(0, "0.0.0.0");
   await once(host, "listening");
   port = (host.address() as { port: number }).port;
   fixture.settings({ workDir: fixture.work, port });
@@ -211,6 +214,9 @@ test.each<[string, (args: string[]) => string[], string]>([
   ["new privileges", without("--security-opt", "no-new-privileges"), "it can gain privileges"],
   ["a system that can be written", (args) => args.filter((a) => a !== "--read-only"), "/ can be"],
   ["no limit on processes", without("--pids-limit", "2048"), "no limit on processes"],
+  // As on GitHub, where a container that is given no limit has one by default.
+  ["another limit on processes", instead("--pids-limit", "9000"), "no limit on processes"],
+  ["another limit on memory", (args) => args.map((arg) => arg.replace(/^6g$/, "7g")), "on memory"],
 ])(
   "the check fails with %s, and says so",
   async (_, change, reason) => {

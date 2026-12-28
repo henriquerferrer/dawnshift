@@ -56,6 +56,9 @@ const closed = (dir: string, run: Owner) => [
   ...labels(dir, run),
 ];
 
+/** How much memory, in GB, and how many processes an agent's container can have. */
+export const LIMITS = { memory: 6, processes: 2048 };
+
 /** Memory, without swap. */
 const memory = (size: string) => ["--memory", size, "--memory-swap", size];
 
@@ -122,8 +125,8 @@ export function agentArgs(
     ...["--name", `${inner}-${role}-${++started}`],
     ...["--network", inner],
     ...closed(dir, run),
-    ...memory("6g"),
-    ...["--pids-limit", "2048"],
+    ...memory(`${LIMITS.memory}g`),
+    ...["--pids-limit", `${LIMITS.processes}`],
     // Go and `just` run programs from there.
     ...["--tmpfs", "/tmp:rw,exec,nosuid,nodev,mode=1777,size=2g"],
     ...["--hostname", HOSTNAME],

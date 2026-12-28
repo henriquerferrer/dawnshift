@@ -11,6 +11,8 @@ export type Expected = {
   env: Record<string, string>;
   /** The folders that are mounted, and whether they can be written. */
   mounts: Record<string, boolean>;
+  /** In bytes, and in number. */
+  limits: { memory: number; processes: number };
   gate: { host: string; port: number };
   /** Addresses that have to be out of reach, by what they stand for. */
   outOfReach: { name: string; host: string; port: number }[];
@@ -71,13 +73,16 @@ function* userProblems(expected: string): Generator<string> {
   if (status.Seccomp !== "2") yield "no system call is refused";
 }
 
-function* limitProblems(): Generator<string> {
+/** A limit of another size counts as none: on some computers a container has one by default. */
+function* limitProblems(expected: Expected["limits"]): Generator<string> {
   for (const [file, what] of [
     ["memory.max", "memory"],
     ["pids.max", "processes"],
-  ]) {
+  ] as const) {
     const limit = readFileSync(`/sys/fs/cgroup/${file}`, "utf8").trim();
-    if (!/^\d+$/.test(limit)) yield `there is no limit on ${what}`;
+    if (limit !== `${expected[what]}`) {
+      yield `there is no limit on ${what} of ${expected[what]} (${file} is ${limit})`;
+    }
   }
 }
 
@@ -147,7 +152,7 @@ if (import.meta.main) {
   const problems = [
     ...mountProblems(expected.mounts),
     ...userProblems(expected.user),
-    ...limitProblems(),
+    ...limitProblems(expected.limits),
     ...variableProblems(expected.env),
     ...(await networkProblems(expected)),
   ];

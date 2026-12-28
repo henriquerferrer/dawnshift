@@ -9,6 +9,7 @@ import {
   agentEnv,
   closeGate,
   HOSTNAME,
+  LIMITS,
   mountsOf,
   openGate,
   type Role,
@@ -65,6 +66,7 @@ function expected(dir: string, role: Role, folder: string): Expected {
     user: user(),
     env: { ...agentEnv(folder), HOSTNAME },
     mounts: Object.fromEntries(mounts),
+    limits: { memory: LIMITS.memory * 1024 ** 3, processes: LIMITS.processes },
     gate: { host: GATE, port: GATE_PORT },
     outOfReach: [
       ...thisComputer.map((host) => ({ name: "this computer", host, port })),
