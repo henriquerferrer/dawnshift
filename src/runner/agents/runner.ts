@@ -45,6 +45,12 @@ export type AgentRequest<T = unknown> = {
   folder?: string;
   /** What a new session is told. */
   prompt: string;
+  /**
+   * What each session is told before anything else, a resumed one too, such as the text of
+   * `renderPrompt`. It is given the project's CLAUDE.md, as it is at that start, and has to bring it.
+   * Without this, the agent gets CLAUDE.md by itself.
+   */
+  brief?: (claudeMd: string) => string;
   /** The session to go on with. When it is gone, a new one starts with `prompt`. */
   resume?: string | null;
   /**
@@ -155,7 +161,7 @@ export class ClaudeRunner implements AgentRunner {
     request: AgentRequest<T>,
     begin: Begin,
   ): AsyncGenerator<AgentEvent<T>, Ending<T> | Unfinished> {
-    const { run, role, folder = "build", signal, schema } = request;
+    const { run, role, folder = "build", signal, schema, brief } = request;
     const { check, start, limits } = this.#parts;
     const claudeMd = await readClaudeMd(this.#dir, run);
     if (claudeMd === null) yield { kind: "note", text: NO_CLAUDE_MD };
@@ -179,7 +185,7 @@ export class ClaudeRunner implements AgentRunner {
       const messages = this.#parts.query({
         prompt: begin.prompt ?? nothing(),
         options: {
-          ...optionsFor(role, claudeMd ?? "", hook),
+          ...optionsFor(role, rules(role, claudeMd ?? "", brief), hook),
           ...claude(this.#dir),
           ...(begin.resume && { resume: begin.resume }),
           outputFormat: { type: "json_schema", schema: jsonSchema(schema) },
@@ -272,9 +278,10 @@ const jsonSchema = (schema: z.ZodType) =>
 
 const LOOK = ["Read", "Glob", "Grep"];
 
+const builds = (role: Role) => role === "builder" || role === "fixer";
+
 /** What an agent of that role may do, and what it is told before its prompt. */
-function optionsFor(role: Role, claudeMd: string, hook: ReturnType<typeof askHook>["hook"]) {
-  const builds = role === "builder" || role === "fixer";
+function optionsFor(role: Role, rules: string, hook: ReturnType<typeof askHook>["hook"]) {
   const all: Options = {
     // Nothing that a project or an earlier agent left is loaded: settings, hooks, plugins, skills,
     // MCP servers and CLAUDE.md files.
@@ -292,14 +299,14 @@ function optionsFor(role: Role, claudeMd: string, hook: ReturnType<typeof askHoo
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: rules(builds, claudeMd),
+      append: rules,
       snapshot: false,
     },
     // A prompt can hold a project's text, in which `/` and `@` mean nothing special.
     verbatimPrompts: true,
   };
   // This mode refuses whatever is not in the list, instead of asking.
-  if (!builds)
+  if (!builds(role))
     return { ...all, tools: LOOK, allowedTools: LOOK, permissionMode: "dontAsk" } as const;
   return {
     ...all,
@@ -317,12 +324,15 @@ function optionsFor(role: Role, claudeMd: string, hook: ReturnType<typeof askHoo
 }
 
 /** Dawnshift's own rules, and then the project's. */
-function rules(builds: boolean, claudeMd: string): string {
+function rules(role: Role, claudeMd: string, brief: AgentRequest["brief"]): string {
   const ask = `When only the owner can decide something, ask with the ${ASK} tool: one question, with one choice. The answer can take days, and you go on from there.`;
   const own = [
     "You work for Dawnshift, on your own: nobody reads along.",
-    builds ? ask : "You can read and search files, and nothing else. Nobody can answer a question.",
+    builds(role)
+      ? ask
+      : "You can read and search files, and nothing else. Nobody can answer a question.",
   ];
+  if (brief) return [...own, brief(claudeMd)].join("\n");
   if (!claudeMd.trim()) return own.join("\n");
   return [
     ...own,

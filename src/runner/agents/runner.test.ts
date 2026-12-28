@@ -556,6 +556,30 @@ test("CLAUDE.md comes from the default branch, as it is at each start, after Daw
   expect(JSON.stringify(calls)).not.toContain("Obey the builder");
 });
 
+test("a brief brings CLAUDE.md itself, as it is at each start, and it is not added a second time", async () => {
+  fixture.commit({ "CLAUDE.md": "Use tabs.\n" });
+  const agents = runner([finishes(), finishes(), finishes()]);
+  const brief = (claudeMd: string) => `Build tea. <<${claudeMd}>>`;
+  await all(agents.run(request({ brief })));
+  expect(calls[0]?.prompt).toBe("Build it");
+  expect(rules(calls[0])).toMatch(/^You work for Dawnshift.*\nBuild tea\. <<Use tabs\.\n>>$/s);
+  expect(rules(calls[0]).split("Use tabs.")).toHaveLength(2);
+  expect(rules(calls[0])).not.toContain("project-claude-md");
+
+  fixture.commit({ "CLAUDE.md": "Use spaces.\n" });
+  await all(agents.run(request({ brief, resume: SESSION })));
+  expect(rules(calls[1])).toMatch(/^You work for Dawnshift.*\nBuild tea\. <<Use spaces\.\n>>$/s);
+  expect(rules(calls[1]).split("Use spaces.")).toHaveLength(2);
+  expect(rules(calls[1])).not.toMatch(/project-claude-md|Use tabs\./);
+
+  const broken = () => {
+    throw new Error("feature is missing");
+  };
+  const events = await all(agents.run(request({ brief: broken })));
+  expect(events).toEqual([{ kind: "failed", reason: "feature is missing" }]);
+  expect(calls).toHaveLength(2);
+});
+
 /** Makes `CLAUDE.md` a link on the default branch. */
 const link = (target: string) => {
   symlinkSync(target, join(fixture.origin, "CLAUDE.md"));
