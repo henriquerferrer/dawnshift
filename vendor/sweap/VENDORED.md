@@ -10,6 +10,14 @@ same owner, under the MIT licence in [LICENSE](LICENSE).
 | `tools/sweap-board.lib.mjs` | `plugin/tools/sweap-board.lib.mjs` |
 | `tools/sweap-product-check.mjs` | `plugin/tools/sweap-product-check.mjs` |
 | `tools/sweap-board.overview.mjs` | `plugin/tools/sweap-board.overview.mjs` |
+| `tools/sweap-setup.mjs` | `plugin/tools/sweap-setup.mjs` |
+| `bin/` | `plugin/bin/`, the whole folder |
+| `templates/` | `plugin/templates/`, the whole folder |
+| `workflows/run.js` | `plugin/workflows/run.js` |
+| `playbook/agentic-loop-playbook.md` | `plugin/playbook/agentic-loop-playbook.md` |
+
+The last five are here because sweap's own tests of the scripts in `hooks/` need them. Some of the
+commands in `bin/` start files that are not copied, and do not work here.
 
 Source commit: `b986049afbfa5675eadf49810f902f151d4a666b` (sweap 0.62.0)
 
