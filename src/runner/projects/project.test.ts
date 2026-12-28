@@ -56,3 +56,16 @@ test("refuses an address with a login in it, and does not repeat the login", () 
   expect(() => readProject(fixture.dir)).toThrow("has a login in it");
   expect(() => readProject(fixture.dir)).not.toThrow("hunter2");
 });
+
+test.each(["github.com", "api.github.com", "api.anthropic.com"])(
+  "refuses %s as a host that agents may reach",
+  (host) => {
+    fixture.describe({ allowedHosts: ["registry.npmjs.org", host] });
+    expect(() => readProject(fixture.dir)).toThrow(`${host} is never allowed`);
+  },
+);
+
+test("refuses an allowed host that is not a plain host name", () => {
+  fixture.describe({ allowedHosts: ["10.0.0.1"] });
+  expect(() => readProject(fixture.dir)).toThrow("10.0.0.1 is not a host name");
+});

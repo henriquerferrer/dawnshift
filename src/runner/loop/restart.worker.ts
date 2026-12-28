@@ -15,6 +15,8 @@ const tell: StageRunner = (run) =>
 startLoop(
   process.argv[2] as string,
   Object.fromEntries(Stage.options.map((stage) => [stage, tell])) as Stages,
+  // Nothing here runs in a container.
+  async () => {},
 );
 
 process.on("disconnect", () => process.exit());

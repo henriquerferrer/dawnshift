@@ -7,7 +7,7 @@ import { type Feature, Stage } from "../../core/contract.ts";
 import { type Db, openDb, write } from "../../core/db/open.ts";
 import { openRun, type Run, readRun } from "../../core/runs.ts";
 import { type Context, Engine, type Stages } from "./engine.ts";
-import type { Outcome } from "./machine.ts";
+import { type Outcome, Stuck } from "./machine.ts";
 
 const MINUTE = 60_000;
 let dir: string;
@@ -291,6 +291,25 @@ test("a runner that ends during a try does not use one up", async () => {
   }
   expect(tries.length).toBe(5);
   expect(read()).toMatchObject({ status: "running", attempts: 0 });
+});
+
+test("a stage that throws that it is stuck gets no second try", async () => {
+  engine = new Engine(
+    db,
+    {
+      ...stages,
+      build: async () => {
+        throw new Stuck("the container is not closed: it reached this computer");
+      },
+    },
+    async () => ({ id: "example", features }),
+  );
+  await start();
+  expect(read()).toMatchObject({
+    status: "stuck",
+    attempts: 0,
+    reason: "the container is not closed: it reached this computer",
+  });
 });
 
 test("a stage that throws has failed", async () => {

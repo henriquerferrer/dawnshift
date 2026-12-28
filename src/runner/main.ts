@@ -6,6 +6,8 @@ import { type CommandAnswer, RunId, StartRun } from "../core/contract.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { beat } from "../core/runner-status.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
+import { checkBeforeStart } from "./container/check.ts";
+import { closeGate, removeLeftovers } from "./container/container.ts";
 import { Engine, type StageRunner, type Stages } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { version } from "./version.ts";
@@ -79,14 +81,18 @@ function holdLock(dir: string): void {
   process.on("exit", () => lock.close());
 }
 
-/** The runner with its loop: takes the commands about runs, and works on the open one. */
-export function startLoop(dir: string, stages: Stages): void {
+/**
+ * The runner with its loop: takes the commands about runs, and works on the open one. `check` throws
+ * when agents cannot work here safely. Then no run starts.
+ */
+export function startLoop(dir: string, stages: Stages, check = checkBeforeStart): void {
   const db = startRunner(dir, {
     refresh: async () => {
       await refresh(db, dir);
     },
-    start: (payload) => {
+    start: async (payload) => {
       const { projectId, featureId } = StartRun.parse(payload);
+      await check(dir);
       return engine.start(projectId, featureId);
     },
     stop: (payload) => engine.stop(RunId.parse(payload).id),
@@ -96,15 +102,24 @@ export function startLoop(dir: string, stages: Stages): void {
     db,
     stages,
     () => refresh(db, dir),
-    (run) => removeWorkspace(dir, run),
+    async (run) => {
+      await closeGate(dir, run).catch(complain);
+      await removeWorkspace(dir, run);
+    },
   );
   // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
   // that waited for a runner is carried out before any work begins.
   setInterval(() => engine.look(), LOOK_EVERY);
   // Also what a run that ended just before the last runner did still needs.
   keepFresh(db, dir);
-  removeEnded(db, dir).catch((error: Error) => console.error(error.message));
+  // First the containers of the last runner, because an agent in one could still be writing.
+  removeLeftovers(dir)
+    .catch(complain)
+    .then(() => removeEnded(db, dir))
+    .catch(complain);
 }
+
+const complain = (error: Error) => console.error(error.message);
 
 /** Stands in for the stages until F1.12 and F1.13 bring them. */
 const missing: StageRunner = async ({ stage }) => ({

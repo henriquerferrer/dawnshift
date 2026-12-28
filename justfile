@@ -48,6 +48,10 @@ build:
 start:
     node scripts/start-app.ts
 
+# Builds the Docker image that agents work in, unless this version of it is there.
+agent-image:
+    node src/runner/container/docker.ts
+
 # Runs the runner.
 start-runner:
     node src/runner/main.ts

@@ -20,6 +20,9 @@ import { type Project, readProject, realPath } from "../projects/project.ts";
 
 const start = promisify(execFile);
 
+/** What tells whose folders they are. */
+export type Owner = Pick<Run, "id" | "project_id" | "started_at">;
+
 /** The run's branch, in Dawnshift's own checkout and in `repo`. */
 export function branchOf({ id, feature_id }: Run): string {
   // Git refuses a dot in front and two in a row. The number keeps two runs apart.
@@ -28,7 +31,7 @@ export function branchOf({ id, feature_id }: Run): string {
 }
 
 /** The project of the run, which has to be the one in `projects.json`. */
-export function projectOf(dir: string, run: Run): Project {
+export function projectOf(dir: string, run: Owner): Project {
   const project = readProject(dir);
   if (project.id === run.project_id) return project;
   throw new Error(`run ${run.id} is of the project ${run.project_id}, not of ${project.id}`);
@@ -45,7 +48,7 @@ export function takingFolder(dir: string, run: Run): string {
 }
 
 /** Creates what is missing of the run's folders, and returns the folder that holds them. */
-export function createWorkspace(dir: string, run: Run): string {
+export function createWorkspace(dir: string, run: Owner): string {
   const folder = join(projectFolder(dir, projectOf(dir, run)), `run-${run.id}`);
   mkdirSync(dirname(dirname(folder)), { recursive: true, mode: 0o700 });
   ensureFolder(dirname(folder));
@@ -57,7 +60,7 @@ export function createWorkspace(dir: string, run: Run): string {
 }
 
 /** Creates new folders for one reviewer. Returns their name in the run's folder. */
-export function createReview(dir: string, run: Run): string {
+export function createReview(dir: string, run: Owner): string {
   const folder = createWorkspace(dir, run);
   const numbers = readdirSync(folder).map((name) => Number(/^review-(\d+)$/.exec(name)?.[1] ?? 0));
   const name = `review-${Math.max(...numbers) + 1}`;
@@ -164,7 +167,7 @@ const OWNER = "owner";
  * Notes in a new folder which run it is of, and refuses the folder of another. With another data
  * folder the numbers of the runs begin again.
  */
-function claim(folder: string, run: Run): void {
+function claim(folder: string, run: Owner): void {
   const note = join(folder, OWNER);
   const mark = `run ${run.id}, started at ${run.started_at}\n`;
   const noted = existsSync(note) ? readFileSync(note, "utf8") : "";

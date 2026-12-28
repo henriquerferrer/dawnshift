@@ -21,6 +21,9 @@ export type Outcome =
   /** Trying again will not help. */
   | { kind: "stuck"; reason: string };
 
+/** Thrown by a stage when trying again will not help. */
+export class Stuck extends Error {}
+
 /** Why a run that waited goes on. */
 export type Why = "answer" | "usage_reset" | "retry";
 
