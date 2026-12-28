@@ -115,11 +115,11 @@ and allows five more. Stop works in every open status.
 
 ## Assumptions to check while building
 
-- The owner's Claude plan works for Agent SDK runs. Tried on 2026-12-27 with Claude
-  Code itself (`claude -p`), not yet with the SDK: a made-up login, with
+- The owner's Claude plan works for Agent SDK runs. Tried on 2026-12-28 with the SDK
+  (F1.8), and on 2026-12-27 with Claude Code itself (`claude -p`): a made-up login, with
   `ANTHROPIC_BASE_URL` pointing at a small go-between that swapped in the real
   `claude setup-token` token, got an answer. The same made-up login sent straight to
-  Claude got 401. F1.8 tries the SDK first.
+  Claude got 401.
 - What an agent tricked by hostile text could still do: use up the plan until the
   run is stopped, and send out what is in its container through an allowed site.
   That is Caduceus's code, which is public, and the run's own files. No login is in

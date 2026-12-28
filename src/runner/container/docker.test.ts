@@ -1,7 +1,7 @@
 // What holds in real containers. Needs Docker, and the internet for the one host that is allowed.
 import { type ChildProcess, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,6 +25,7 @@ import {
   startAgent,
 } from "./container.ts";
 import { buildImage, docker, IMAGE } from "./docker.ts";
+import { withStandIn } from "./fixture.ts";
 
 const TOKEN = `sk-ant-oat01-${"a real one, but not Claude's".replace(/\W/g, "-")}-${Date.now()}`;
 const run = aRun();
@@ -287,42 +288,9 @@ test.each([
   60_000,
 );
 
-/** Opens the gate with a stand-in for Claude's servers behind it. */
-async function withStandIn(): Promise<{ name: string; requests: () => Promise<Seen[]> }> {
-  const { gate, out } = namesOf(run);
-  const tls = join(fixture.root, "tls");
-  const name = `${gate}-stand-in`;
-  mkdirSync(tls);
-  const user = `${process.getuid?.()}:${process.getgid?.()}`;
-  await docker(
-    ...["run", "--rm", "--user", user, "--volume", `${tls}:/tls`, IMAGE],
-    ...["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"],
-    ...["-subj", "/CN=api.anthropic.com", "-addext", "subjectAltName=DNS:api.anthropic.com"],
-    ...["-keyout", "/tls/key.pem", "-out", "/tls/cert.pem"],
-  );
-  await openGate(fixture.dir, run, (args) => [
-    args[0] as string,
-    ...["--volume", `${tls}:/tls:ro`, "--env", "NODE_EXTRA_CA_CERTS=/tls/cert.pem"],
-    ...args.slice(1),
-  ]);
-  const program = resolve("src/runner/container/standin.worker.ts");
-  await docker(
-    ...["run", "--detach", "--name", name, "--network", out],
-    ...["--network-alias", "api.anthropic.com", "--network-alias", ALLOWED[1] as string],
-    ...["--volume", `${tls}:/tls:ro`],
-    ...["--volume", `${program}:/standin.ts:ro`, IMAGE, "node", "/standin.ts"],
-  );
-  const lines = async () => (await docker("logs", name)).split("\n").filter(Boolean);
-  await expect.poll(lines, { timeout: 20_000 }).toContain("ready");
-  const requests = async () => (await lines()).slice(1).map((line) => JSON.parse(line) as Seen);
-  return { name, requests };
-}
-
-type Seen = { method: string; url: string; headers: Record<string, string>; body: unknown };
-
 test("requests to Claude get the real login, and it is nowhere the agent can look", async () => {
   await closeGate(fixture.dir, run);
-  const { name, requests } = await withStandIn();
+  const { requests, remove } = await withStandIn(fixture, run, { also: ALLOWED.slice(1) });
   try {
     // With an answer that comes in parts, as Claude writes it.
     const own = { "x-api-key": "own", "anthropic-beta": "a,b", cookie: "c=1" };
@@ -396,7 +364,7 @@ test("requests to Claude get the real login, and it is nowhere the agent can loo
     expect(told).toContain("its address is not a public one");
     for (const trace of traces(TOKEN)) expect(told).not.toContain(trace);
   } finally {
-    await docker("rm", "--force", "--volumes", name);
+    await remove();
   }
 }, 180_000);
 

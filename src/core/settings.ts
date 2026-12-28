@@ -12,6 +12,13 @@ const Settings = z.object({
     .optional(),
   /** The folder that the agents work in. `~/` stands for the home folder. */
   workDir: z.string().regex(/^~?\//, "is not an absolute path").optional(),
+  /** The Claude model that agents use: a short name such as `opus`, or a full one. */
+  model: z
+    .string()
+    .regex(/^[a-z0-9][\w.[\]-]*$/, "is not the name of a model")
+    .optional(),
+  /** How hard it thinks. Without it, that is up to Claude Code. */
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
 });
 export type Settings = z.infer<typeof Settings>;
 
@@ -50,4 +57,13 @@ export function readSettings(dir: string): Settings {
 export function workDir(dir: string): string {
   const written = readSettings(dir).workDir ?? "~/dawnshift-work";
   return written.startsWith("~/") ? join(homedir(), written.slice(2)) : resolve(written);
+}
+
+/** The model that agents use, and how hard it thinks when the settings say so. */
+export function claude(dir: string): {
+  model: string;
+  effort?: NonNullable<Settings["effort"]>;
+} {
+  const { model = "opus", effort } = readSettings(dir);
+  return { model, ...(effort && { effort }) };
 }
