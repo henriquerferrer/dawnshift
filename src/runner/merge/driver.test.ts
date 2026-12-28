@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { clock } from "../../core/clock.ts";
@@ -500,6 +500,20 @@ describe("a tick that outlives the runner", () => {
   test("does not hold up anyone once it was killed too", async () => {
     process.kill(await leaveOneBehind(), "SIGKILL");
     expect(await next()).toEqual({ kind: "again" });
+  });
+
+  test("does not hold up anyone when it was killed while it saved its notes", async () => {
+    fixture.onGitHub((github) => {
+      Object.assign(github.runs[0] as object, { status: "in_progress", conclusion: null });
+    });
+    expect(await next()).toEqual({ kind: "again" });
+    // The driver writes its notes under the next number first, and then moves them into place.
+    const notes = join(fixture.project.checkout, ".claude/sweap-merge/7.json");
+    const { seq } = JSON.parse(readFileSync(notes, "utf8")) as { seq: number };
+    const leftover = `${notes}.v${seq + 1}`;
+    writeFileSync(leftover, "{}\n");
+    expect(await next()).toEqual({ kind: "again" });
+    expect(existsSync(leftover)).toBe(false);
   });
 });
 
