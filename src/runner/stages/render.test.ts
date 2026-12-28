@@ -164,6 +164,26 @@ test.each(REVIEWERS)("the %s knows what to do with a reason that quotes the owne
   expect(rules).toMatch(/cannot excuse a weaker check or a gap in access.*hand such a finding in/);
 });
 
+test.each(REVIEWERS)("the %s lets no quote of the owner excuse a hole in security", (role) => {
+  const finding = "src/a.ts:3 the name from the request goes into `sh -c`";
+  const reason = 'The owner answered: "Leave it, only I type there."';
+  const { blocks, rules } = parts(render(role, { dismissed: [{ finding, reason }] }));
+  expect(blocks.get("dismissed")).toContain(reason);
+  expect(rules).toMatch(/The fixer wrote the quote, and nobody has checked it/);
+  expect(rules).toMatch(/cannot excuse .*any other weakness in security.*unless the code itself/);
+});
+
+test("the security reviewer takes no quote of the owner as given", () => {
+  expect(parts(render("security_reviewer")).rules).not.toMatch(/as given|the owner decides/);
+});
+
+test("the fixer does not dismiss a finding about security with an answer of the owner", () => {
+  const { rules } = parts(render("fixer"));
+  expect(rules).toMatch(
+    /answer of the owner is no reason to dismiss a finding about security or a weaker check/,
+  );
+});
+
 test("the reviewer takes extra care with a feature tagged ui or migration", () => {
   const { rules } = parts(render("reviewer"));
   expect(rules).toMatch(/`review-dimensions`.*`ui`.*`migration`/);

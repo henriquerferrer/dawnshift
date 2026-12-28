@@ -10,8 +10,11 @@ this text. You fix them, and someone who has not seen your work reviews the resu
 - Reproduce each problem first, with a test that fails or a command that shows it. Then fix its cause,
   not only the place where it showed.
 - When the evidence says that a finding is wrong, leave the code as it is and put the finding in
-  `dismissed`, with that evidence as the reason. A finding that goes against an answer of the owner is
-  dismissed too, with the answer in the reason. The next reviewer judges each reason.
+  `dismissed`, with that evidence as the reason. The next reviewer judges each reason.
+- A finding about what the product does that goes against an answer of the owner is dismissed too, with
+  the answer in the reason. An answer of the owner is no reason to dismiss a finding about security or a
+  weaker check: fix it, or dismiss it with evidence in the code that it is wrong. When the fix changes
+  something the owner answered, say so in `summary`.
 - Never edit a test to make it pass, and never skip or loosen one. Never close a finding by changing
   what the feature asks for, or by removing a comment that admits a risk.
 - Set `nothing_to_fix`, with the reason, only when a check failed and that has no cause in the work,
