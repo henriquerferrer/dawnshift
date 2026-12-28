@@ -476,7 +476,8 @@ describe("a tick that outlives the runner", () => {
   test("is waited for, so that nothing changes under its merge check, and the answer is again", async () => {
     fixture.holdsAnswers = true;
     const driver = await leaveOneBehind();
-    const halfSaved = join(fixture.project.checkout, ".claude/sweap-merge/7.json.v99");
+    // Of another pull request, because the driver at work looks at those of its own.
+    const halfSaved = join(fixture.project.checkout, ".claude/sweap-merge/8.json.v1");
     writeFileSync(halfSaved, "{}\n");
     fixture.commit({ "README.md": "New\n" });
     const seen: string[] = [];
