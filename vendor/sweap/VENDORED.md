@@ -26,3 +26,20 @@ here.
 
 A file named `.sweap-merge-test-seams` in `hooks/` would let the environment change the merge driver.
 It belongs in the copies that tests make, and not here.
+
+## Rewritten for Dawnshift's agents
+
+The prompts in `src/runner/stages/prompts/` are not copies. They were rewritten from these texts of the
+same commit, for agents that work alone in a container, without a GitHub login and without sweap's
+commands. When one of the sources changes, read what is new and carry over by hand what fits.
+
+| Prompt | From, in sweap |
+|---|---|
+| `builder.md` | the worker brief in `plugin/playbook/agentic-loop-playbook.md` (between `worker-brief:begin` and `worker-brief:end`), and `implementPrompt`'s rules in `plugin/workflows/run.js` |
+| `reviewer.md` | `plugin/agents/reviewer.md`; what `ui` and `migration` ask for is from "Review dimensions" in the playbook |
+| `security-reviewer.md` | `plugin/agents/security-reviewer.md`, without the skill that it runs, and with the way of looking written out |
+| `fixer.md` | `reviewFixPrompt` and `fixPrompt` in `plugin/workflows/run.js`, and the worker brief |
+
+Written for Dawnshift: how to ask the owner, `nothing_to_fix`, the rule about weaker checks beyond
+tests, and the marking of the project's text. The result schemas in
+`src/runner/stages/render.ts` began as `REVIEW` and `REVIEW_FIX` in `plugin/workflows/run.js`.
