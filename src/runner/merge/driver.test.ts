@@ -1,6 +1,6 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { clock } from "../../core/clock.ts";
@@ -476,6 +476,9 @@ describe("a tick that outlives the runner", () => {
   test("is waited for, so that nothing changes under its merge check, and the answer is again", async () => {
     fixture.holdsAnswers = true;
     const driver = await leaveOneBehind();
+    // Of another pull request, because the driver at work looks at those of its own.
+    const halfSaved = join(fixture.project.checkout, ".claude/sweap-merge/8.json.v1");
+    writeFileSync(halfSaved, "{}\n");
     fixture.commit({ "README.md": "New\n" });
     const seen: string[] = [];
     const watch = setInterval(() => {
@@ -489,17 +492,33 @@ describe("a tick that outlives the runner", () => {
     const waits = () => looks.mock.calls.filter(([pid]) => pid === driver).length;
     await expect.poll(waits, { timeout: 30_000 }).toBeGreaterThan(1);
     seen.push(fixture.read("README.md"));
+    expect(existsSync(halfSaved), "nothing is removed under a driver at work").toBe(true);
     looks.mockRestore();
     fixture.holdsAnswers = false;
     expect(await answer).toEqual({ kind: "again" });
     clearInterval(watch);
     expect(new Set(seen)).toEqual(new Set(["A project\n"]));
     expect(fixture.read("README.md")).toBe("New\n");
+    expect(existsSync(halfSaved)).toBe(false);
   });
 
   test("does not hold up anyone once it was killed too", async () => {
     process.kill(await leaveOneBehind(), "SIGKILL");
     expect(await next()).toEqual({ kind: "again" });
+  });
+
+  test("does not hold up anyone when it was killed while it saved its notes", async () => {
+    fixture.onGitHub((github) => {
+      Object.assign(github.runs[0] as object, { status: "in_progress", conclusion: null });
+    });
+    expect(await next()).toEqual({ kind: "again" });
+    // The driver writes its notes under the next number first, and then moves them into place.
+    const notes = join(fixture.project.checkout, ".claude/sweap-merge/7.json");
+    const { seq } = JSON.parse(readFileSync(notes, "utf8")) as { seq: number };
+    const leftover = `${notes}.v${seq + 1}`;
+    writeFileSync(leftover, "{}\n");
+    expect(await next()).toEqual({ kind: "again" });
+    expect(existsSync(leftover)).toBe(false);
   });
 });
 
