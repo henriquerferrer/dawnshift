@@ -11,7 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { clock } from "../../core/clock.ts";
 import { git, withFreshCheckout } from "./checkout.ts";
 import { Fixture, gitIn, put } from "./fixture.ts";
 
@@ -26,6 +27,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   fixture.remove();
 });
@@ -199,4 +201,45 @@ test("does not empty a folder that is not its clone", async () => {
   writeFileSync(join(clone, "mine.txt"), "keep");
   await expect(fresh(() => {})).rejects.toThrow("is not a clone");
   expect(readFileSync(join(clone, "mine.txt"), "utf8")).toBe("keep");
+});
+
+describe("the sign of life of a merge driver", () => {
+  const LEASE = ".claude/sweap-merge/7.lock/info";
+  const lease = (pid: number, heartbeat: number) => `pid=${pid}\nheartbeat=${heartbeat}\n`;
+  const seconds = () => Math.floor(clock.now() / 1000);
+
+  // Without an end to the wait, the test's own time limit ends these.
+  test("does not count when it came with the project", async () => {
+    fixture.commit({ [LEASE]: lease(process.pid, seconds()) });
+    await fresh(() => {});
+    await fresh(() => {});
+    gitIn(fixture.origin, "rm", "--quiet", LEASE);
+    fixture.commit({});
+    await fresh(() => {});
+    expect(existsSync(join(clone, LEASE))).toBe(false);
+  });
+
+  test.each([
+    ["of no process", 0, 0],
+    ["from the future", process.pid, 99_999_999_999],
+  ])("does not count when it is %s", async (_, pid, heartbeat) => {
+    await fresh(() => {});
+    put(clone, { [LEASE]: lease(pid, heartbeat || seconds()) });
+    await fresh(() => {});
+  });
+
+  test("holds up the next caller for 5 minutes at most", async () => {
+    await fresh(() => {});
+    let now = Date.now();
+    const start = now;
+    put(clone, { [LEASE]: lease(process.pid, seconds()) });
+    // A minute passes at each look, and the driver gives a sign of life each time.
+    vi.spyOn(clock, "now").mockImplementation(() => {
+      now += 60_000;
+      put(clone, { [LEASE]: lease(process.pid, Math.floor(now / 1000)) });
+      return now;
+    });
+    await fresh(() => {});
+    expect(now - start).toBeGreaterThan(5 * 60_000);
+  });
 });

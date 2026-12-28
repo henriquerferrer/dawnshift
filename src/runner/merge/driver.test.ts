@@ -224,6 +224,37 @@ describe("the driver itself, against a stand-in for GitHub", () => {
     expect(fixture.asked("run", "rerun")).toHaveLength(1);
   });
 
+  test("a failed check that GitHub did not run again is still a code failure", async () => {
+    const e2e = ".github/workflows/e2e.yml";
+    fixture.onGitHub((github) => {
+      github.workflows = { [CI]: "on: pull_request\n", [e2e]: "on: pull_request\n" };
+      github.runs = [runOf(CI, failed), runOf(e2e, { name: "browser", conclusion: "failure" })];
+      github.afterRerun = { status: "in_progress", conclusion: null };
+      github.refusesRerun = [e2e];
+    });
+    expect(await next()).toMatchObject({
+      kind: "code_failure",
+      checks: [{ name: "test" }, { name: "browser" }],
+    });
+    expect(await again()).toEqual({
+      kind: "refused",
+      reason: expect.stringMatching(/issued for \d+ but not all: .*e2e\.yml/),
+    });
+    const { jobs } = fixture.github.runs[1] as ReturnType<typeof runOf>;
+    expect(await next()).toEqual({
+      kind: "code_failure",
+      checks: [{ name: "browser", job: jobs[0]?.id }],
+    });
+  });
+
+  test("a failed job is found among more than a hundred", async () => {
+    const jobs = Array.from({ length: 100 }, (_, index) => ({ ...passed, name: `part ${index}` }));
+    fixture.onGitHub((github) => {
+      github.runs = [runOf(CI, ...jobs, failed)];
+    });
+    expect(await next()).toMatchObject({ kind: "code_failure", checks: [{ name: "test" }] });
+  });
+
   test("a rerun that GitHub never began is stuck, not a second code failure", async () => {
     fixture.onGitHub((github) => {
       github.runs = [runOf(CI, failed)];
@@ -313,6 +344,49 @@ describe("what the merge check reads", () => {
     expect(await next()).toEqual({
       kind: "stuck",
       reason: "the project has files in .claude/sweap-merge, where the merge driver keeps its own",
+    });
+  });
+
+  // The Mac's disk takes the long s for an s.
+  test.each([".claude/sweap-merge", ".Claude/Sweap-Merge", ".claude/\u017fweap-merge"])(
+    "notes that a project brought in %s are gone once it removes them",
+    async (folder) => {
+      const note = `${folder}/7.json`;
+      fixture.commit({ [note]: '{"state":"merged","post_merge_done":true}' });
+      const reason = expect.stringContaining("the project has files in .claude/sweap-merge");
+      expect(await next()).toEqual({ kind: "stuck", reason });
+      expect(await again()).toEqual({ kind: "refused", reason });
+      expect(fixture.asked()).toEqual([]);
+
+      gitIn(fixture.origin, "rm", "--quiet", note);
+      fixture.commit({});
+      fixture.onGitHub((github) => {
+        Object.assign(github.runs[0] as object, { status: "in_progress", conclusion: null });
+      });
+      expect(await next()).toEqual({ kind: "again" });
+    },
+  );
+
+  test("notes that came with a merge are gone too, and the driver's own stay", async () => {
+    const note = ".claude/sweap-merge/8.json";
+    gitIn(fixture.origin, "checkout", "--quiet", "-b", "dawnshift/F1.1-run-1");
+    fixture.commit({ [note]: '{"state":"merged","post_merge_done":true}' });
+    gitIn(fixture.origin, "checkout", "--quiet", "main");
+    fixture.onGitHub((github) => {
+      github.lands = [fixture.origin, "dawnshift/F1.1-run-1"];
+    });
+    expect(await next()).toEqual({ kind: "merged" });
+    expect(existsSync(join(fixture.project.checkout, note)), "the driver pulls").toBe(true);
+
+    gitIn(fixture.origin, "rm", "--quiet", note);
+    fixture.commit({});
+    fixture.onGitHub((github) => {
+      github.pr.state = "OPEN";
+      Object.assign(github.runs[0] as object, { status: "in_progress", conclusion: null });
+    });
+    expect(await tick(fixture.dir, 8, fixture.programs)).toEqual({ kind: "again" });
+    expect(JSON.parse(fixture.read(".claude/sweap-merge/7.json"))).toMatchObject({
+      state: "merged",
     });
   });
 });

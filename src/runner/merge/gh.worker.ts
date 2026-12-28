@@ -46,8 +46,11 @@ else if (command === "run list") {
   say([{ status: "completed", conclusion, headSha: "", databaseId: 1 }]);
 } else if (command === "run rerun") {
   const run = github.runs.find(({ id }) => id === Number(args.at(-1)));
-  if (run) Object.assign(run, { run_attempt: run.run_attempt + 1 }, github.afterRerun);
-  save();
+  if (run && github.refusesRerun.includes(run.path)) refuse("gh: HTTP 502");
+  else if (run) {
+    Object.assign(run, { run_attempt: run.run_attempt + 1 }, github.afterRerun);
+    save();
+  }
 } else if (args[0] === "api") {
   const { pathname, searchParams } = new URL(
     args.find((arg) => arg.startsWith("repos/")) ?? "",
@@ -70,8 +73,14 @@ else if (command === "run list") {
     say({ total_count: runs.length, workflow_runs: runs });
   } else if (path.endsWith("/jobs")) {
     const run = github.runs.find((run) => run.id === Number(id));
-    const jobs = run?.run_attempt === Number(attempt) ? run.jobs : [];
-    say({ jobs: jobs.map((job) => ({ id: job.id, name: job.name, conclusion: job.conclusion })) });
+    const all = run?.run_attempt === Number(attempt) ? run.jobs : [];
+    const size = Number(searchParams.get("per_page") ?? 30);
+    const page = Number(searchParams.get("page") ?? 1);
+    const jobs = all.slice((page - 1) * size, page * size);
+    say({
+      total_count: all.length,
+      jobs: jobs.map(({ id, name, conclusion }) => ({ id, name, conclusion })),
+    });
   } else if (path.endsWith("/annotations")) {
     const job = github.runs.flatMap(({ jobs }) => jobs).find((job) => job.id === Number(id));
     say((job?.says ?? []).map((message) => ({ annotation_level: "failure", message })));

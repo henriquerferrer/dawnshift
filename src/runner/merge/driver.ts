@@ -9,7 +9,7 @@ import { clock } from "../../core/clock.ts";
 import {
   DRIVER_NOTES,
   environment,
-  git,
+  hasNotes,
   runIn,
   TIME_LIMIT,
   withFreshCheckout,
@@ -42,6 +42,8 @@ const PROGRAMS: Programs = {
   env: {},
 };
 
+const PROJECT_NOTES = `the project has files in ${DRIVER_NOTES}, where the merge driver keeps its own`;
+
 /** How long the driver may find no check, or somebody else at work. */
 const PATIENCE = 30 * 60_000;
 
@@ -53,10 +55,7 @@ export async function tick(dir: string, pr: number, programs = PROGRAMS): Promis
   const project = readProject(dir);
   return withFreshCheckout(project, async () => {
     // The driver believes its notes, such as one that says the pull request has merged.
-    if (await git(project, "ls-files", "--", `:(icase)${DRIVER_NOTES}`)) {
-      const reason = `the project has files in ${DRIVER_NOTES}, where the merge driver keeps its own`;
-      return { kind: "stuck", reason };
-    }
+    if (await hasNotes(project)) return { kind: "stuck", reason: PROJECT_NOTES };
     const { word, reason, line, status } = await drive(project, programs, "tick", `${pr}`);
     const waits = word === "missing" || word.startsWith("held-by:");
     if (hasWaitedTooLong(project, pr, waits)) return { kind: "stuck", reason };
@@ -92,6 +91,7 @@ export async function rerun(
 ): Promise<RerunAnswer> {
   const project = readProject(dir);
   return withFreshCheckout(project, async () => {
+    if (await hasNotes(project)) return { kind: "refused", reason: PROJECT_NOTES };
     const said = await drive(project, programs, "rerun", `${pr}`, "--reason", reason);
     if (said.word === "pending") return { kind: "again" };
     return { kind: "refused", reason: said.word === "refused" ? said.reason : said.line };
@@ -152,9 +152,7 @@ async function explain(
   const checks: Check[] = [];
   let withoutVerdict = false;
   for (const { run_id, attempt } of failedRuns(project, pr, reason)) {
-    const path = `actions/runs/${run_id}/attempts/${attempt}/jobs?per_page=100`;
-    const { jobs } = await ask(project, programs, path, Jobs);
-    for (const { id: job, name, conclusion } of jobs) {
+    for (const { id: job, name, conclusion } of await jobsOf(project, programs, run_id, attempt)) {
       if (conclusion !== "failure") continue;
       if (name === "review" && !(await wantsChanges(project, programs, job))) withoutVerdict = true;
       else checks.push({ name, job });
@@ -178,7 +176,10 @@ const Notes = z.object({
     z.string(),
     Run.extend({ status: z.string(), conclusion: z.string().nullable() }),
   ),
-  reruns: z.array(z.object({ head: z.string(), runs: z.array(Run) })).default([]),
+  /** `issued` are the numbers of those `runs` that GitHub did run again. */
+  reruns: z
+    .array(z.object({ head: z.string(), runs: z.array(Run), issued: z.array(z.int()) }))
+    .default([]),
 });
 
 /**
@@ -194,7 +195,9 @@ function failedRuns({ checkout }: Project, pr: number, reason: string): Run[] {
   const { head, expected, observed, reruns } = notes.data;
   if (!expected.some((workflow) => reason.startsWith(`${workflow} `))) return [];
   // GitHub may still show a run as it was before it ran again.
-  const again = reruns.filter((rerun) => rerun.head === head).flatMap(({ runs }) => runs);
+  const again = reruns
+    .filter((rerun) => rerun.head === head)
+    .flatMap(({ runs, issued }) => runs.filter(({ run_id }) => issued.includes(run_id)));
   return expected.flatMap((workflow) => {
     const run = observed[workflow];
     if (run?.status !== "completed" || run.conclusion !== "failure") return [];
@@ -207,6 +210,24 @@ function failedRuns({ checkout }: Project, pr: number, reason: string): Run[] {
 const Jobs = z.object({
   jobs: z.array(z.object({ id: z.int(), name: z.string(), conclusion: z.string().nullable() })),
 });
+type Job = z.infer<typeof Jobs>["jobs"][number];
+
+/** The jobs of a run, which GitHub gives in pages. */
+async function jobsOf(
+  project: Project,
+  programs: Programs,
+  run: number,
+  attempt: number,
+): Promise<Job[]> {
+  const all: Job[] = [];
+  for (let page = 1; ; page++) {
+    const path = `actions/runs/${run}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+    const { jobs } = await ask(project, programs, path, Jobs);
+    all.push(...jobs);
+    if (jobs.length < 100) return all;
+  }
+}
+
 const Annotations = z.array(z.object({ message: z.string().nullable() }));
 
 /** Whether the review check failed because of what the reviewer found. Sweap's check says so. */

@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { clock } from "../../core/clock.ts";
 import type { Project } from "./project.ts";
 
 /** How long one command may take, in milliseconds. */
@@ -99,19 +100,65 @@ export function inTurn<T>(fn: () => T | Promise<T>): Promise<T> {
  */
 export function withFreshCheckout<T>(project: Project, fn: () => T | Promise<T>): Promise<T> {
   return inTurn(async () => {
+    await dropProjectNotes(project);
     await untilNoDriver(project);
+    // Such a driver may have brought in more, with what it merged.
+    await dropProjectNotes(project);
     await freshen(project);
     return fn();
   });
 }
 
 /**
+ * Whether the project has files where the merge driver keeps its notes. The driver would believe
+ * them, so it must not run then. Belongs in `withFreshCheckout`.
+ */
+export async function hasNotes(project: Project): Promise<boolean> {
+  return (await notesIn(project, "HEAD")).length > 0;
+}
+
+/** What the commit has in the folder of the driver's notes: the paths of the entries there. */
+async function notesIn(project: Project, commit: string): Promise<string[]> {
+  const files = await git(project, "ls-tree", "-r", "-z", "--name-only", commit);
+  const notes = asOnDisk(DRIVER_NOTES);
+  return files
+    .split("\0")
+    .filter((file) => `${asOnDisk(file)}/`.startsWith(`${notes}/`))
+    .map((file) => file.split("/").slice(0, 3).join("/"));
+}
+
+/** The same text for names that are one file on a Mac's disk, such as with an old long s. */
+function asOnDisk(name: string): string {
+  const visible = name.normalize("NFC").replace(/\p{Default_Ignorable_Code_Point}/gu, "");
+  return visible.toUpperCase().toLowerCase();
+}
+
+/**
+ * Removes the files that the project brought into the folder of the driver's notes. A checkout
+ * does not do that once the project has removed them, because it leaves that folder alone.
+ */
+async function dropProjectNotes(project: Project): Promise<void> {
+  const { checkout, defaultBranch } = project;
+  if (!existsSync(join(checkout, ".git"))) return;
+  // The second is ahead when a checkout, or the driver after a merge, was cut short.
+  for (const commit of ["HEAD", `refs/remotes/origin/${defaultBranch}`]) {
+    const { status } = await runIn(project, "git", ["rev-parse", "--verify", "--quiet", commit]);
+    if (status !== 0) continue;
+    for (const note of await notesIn(project, commit)) {
+      rmSync(join(checkout, note), { recursive: true, force: true });
+    }
+  }
+}
+
+/**
  * Waits for a merge driver that outlived the last runner. Its merge check still reads the folder,
- * and could miss what it looks for while the files are written anew.
+ * and could miss what it looks for while the files are written anew. It gets no more time than a
+ * driver whose runner lives.
  */
 async function untilNoDriver({ checkout }: Project): Promise<void> {
+  const end = clock.now() + TIME_LIMIT;
   for (const lease of globSync(`${DRIVER_NOTES}/*.lock/info`, { cwd: checkout })) {
-    while (isHeld(join(checkout, lease))) await sleep(100);
+    while (isHeld(join(checkout, lease)) && clock.now() < end) await sleep(100);
   }
 }
 
@@ -119,8 +166,12 @@ function isHeld(lease: string): boolean {
   try {
     const info = readFileSync(lease, "utf8");
     const read = (key: string) => Number(new RegExp(`^${key}=(\\d+)$`, "m").exec(info)?.[1]);
-    process.kill(read("pid"), 0);
-    return Date.now() / 1000 - read("heartbeat") <= DRIVER_SILENCE;
+    const pid = read("pid");
+    // To the system, 0 is not a process but the runner's own group.
+    if (!(pid > 0)) return false;
+    process.kill(pid, 0);
+    const silence = clock.now() / 1000 - read("heartbeat");
+    return silence >= 0 && silence <= DRIVER_SILENCE;
   } catch {
     // The driver has let go, or is gone.
     return false;

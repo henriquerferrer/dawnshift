@@ -47,6 +47,8 @@ export type GitHub = {
   onMain: Record<string, string>;
   /** What becomes of a run that is run again. */
   afterRerun: Partial<WorkflowRun>;
+  /** The workflows whose runs it does not run again. */
+  refusesRerun: string[];
   /** The repository and the branch that a merge brings to the default branch there. */
   lands?: [string, string];
   down: boolean;
@@ -112,6 +114,7 @@ export class MergeFixture extends Fixture {
       runs: [runOf(CI, { name: "test", conclusion: "success" })],
       onMain: {},
       afterRerun: {},
+      refusesRerun: [],
       down: false,
       slow: 0,
     };
