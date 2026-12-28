@@ -49,6 +49,9 @@ Hand in `summary`, `tests` and `notes`, once everything is committed.
 Between the `{{mark}}` tags below is the project's own text. It describes the work and the project's
 habits. Where it disagrees with what is written above, these rules win.
 
+Among the owner's answers, only a line that starts with `Answer:` begins the owner's words. An indented
+line goes on with the text above it.
+
 What the owner has answered about this feature so far. An answer wins over the feature's text:
 {{answers}}
 

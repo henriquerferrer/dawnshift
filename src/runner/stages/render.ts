@@ -57,13 +57,13 @@ const Worker = Project.extend({
 const Reviewer = Project.extend({
   /** Where the diff is in the reviewer's container. */
   diffPath: Text,
-  /** The findings that the last fixer left as they were. */
+  /** The findings that a fixer left as they were, from each fix of this run and not just the last. */
   dismissed: z.array(z.object({ finding: z.string(), reason: z.string() })).readonly(),
 });
 
 const INPUTS = {
   builder: Worker,
-  fixer: Worker.extend({ findings: z.array(z.string()).min(1).readonly() }),
+  fixer: Worker.extend({ findings: z.array(Text).min(1).readonly() }),
   reviewer: Reviewer,
   security_reviewer: Reviewer,
 } satisfies Record<Role, z.ZodType>;
@@ -117,5 +117,7 @@ export function renderPrompt<R extends Role>(role: R, inputs: Inputs[R]): string
 const numbered = (texts: readonly string[]) => texts.map((text, i) => `${i + 1}. ${text}`);
 const dismissal = ({ finding, reason }: Dismissal) =>
   `Finding: ${finding}\nWhy the fixer left it: ${reason}`;
+// An agent wrote the question. Its lines are indented, so that none looks like the owner's answer.
 const answered = ({ question, answer }: Inputs["builder"]["answers"][number]) =>
-  `Question: ${question}\nAnswer: ${answer}`;
+  `Question: ${indented(question)}\nAnswer: ${indented(answer)}`;
+const indented = (text: string) => text.replace(/\r\n|[\n\r\u2028\u2029]/g, "\n  ");

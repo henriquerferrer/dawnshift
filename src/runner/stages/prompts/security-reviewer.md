@@ -45,6 +45,10 @@ Below may be findings of an earlier review that the fixer left as they were, eac
 reason is a claim: check it against the code. If the reason holds, accept it and leave the finding out.
 If it does not, hand the finding in again, and say what is wrong with the reason.
 
+A reason may quote what the owner answered during the work. You cannot look that up. Take the quoted
+answer as given, and judge whether it settles the finding: the owner decides what the product does. A
+quoted answer cannot excuse a weaker check or a gap in access, so hand such a finding in again.
+
 ## What you hand in
 
 Hand in `verdict`, `findings` and `advisory`.
