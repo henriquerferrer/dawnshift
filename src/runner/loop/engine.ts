@@ -31,7 +31,7 @@ export type Saves = Partial<
 >;
 
 export type Context = {
-  /** Aborted when the owner stops the run. After that, `save` and `note` throw. */
+  /** Aborted when the owner stops the run, and when this try is over. Then `save` and `note` throw. */
   signal: AbortSignal;
   save(changes: Saves): void;
   /** Adds an event in plain words. */
@@ -40,7 +40,10 @@ export type Context = {
   events(): RunEvent[];
 };
 
-/** Does the work of a stage. A throw counts as `failed`. */
+/**
+ * Does the work of a stage. A throw counts as `failed`. After `merging`, the `merge` stage is tried
+ * again at once, so it does its own waiting between two questions to GitHub.
+ */
 export type StageRunner = (run: Run, ctx: Context) => Promise<Outcome>;
 export type Stages = Readonly<Record<Stage, StageRunner>>;
 
@@ -54,6 +57,8 @@ export class Engine {
   readonly #refresh: () => Promise<Fresh>;
   /** The tries under way, by run. */
   readonly #tries = new Map<number, AbortController>();
+  /** How many times a run has ended here. */
+  #ends = 0;
 
   /** `refresh` reads the project's features again and saves them. */
   constructor(db: Db, stages: Stages, refresh: () => Promise<Fresh>) {
@@ -64,7 +69,14 @@ export class Engine {
 
   /** Begins a run for a feature, if that is ready now and no other run is open. */
   async start(projectId: string, featureId: string): Promise<{ id: number }> {
-    const project = await this.#refresh();
+    let project: Fresh;
+    let ends: number;
+    do {
+      this.#refuseWhileOpen();
+      ends = this.#ends;
+      project = await this.#refresh();
+      // A run that ended during the read may have merged after the features were fetched.
+    } while (ends !== this.#ends);
     if (project.id !== projectId) throw new Error(`there is no project ${projectId}`);
     const feature = project.features.find(({ id }) => id === featureId);
     if (!feature) throw new Error(`${projectId} has no feature ${featureId}`);
@@ -72,10 +84,7 @@ export class Engine {
     if (feature.group !== "ready") throw new Error(`${featureId} is not ready: ${feature.reason}`);
 
     const id = write(this.#db, () => {
-      const open = openRun(this.#db);
-      if (open) {
-        throw new Error(`run ${open.id} is still open: ${open.feature_id} ${open.feature_title}`);
-      }
+      this.#refuseWhileOpen();
       const saved = this.#db
         .prepare(
           `INSERT INTO runs
@@ -89,6 +98,13 @@ export class Engine {
     });
     this.#lookSoon();
     return { id };
+  }
+
+  #refuseWhileOpen(): void {
+    const open = openRun(this.#db);
+    if (open) {
+      throw new Error(`run ${open.id} is still open: ${open.feature_id} ${open.feature_title}`);
+    }
   }
 
   /** Ends the run now, without waiting for its stage. A run that is stopped already stays so. */
@@ -128,6 +144,8 @@ export class Engine {
       outcome = { kind: "failed", reason };
     }
     this.#tries.delete(run.id);
+    // What the stage left behind must not save over what comes next.
+    controller.abort(new Error("this try is over"));
     this.#change(run.id, (now) => this.#after(now, outcome));
     this.look();
   }
@@ -184,8 +202,10 @@ export class Engine {
       this.#tell(id, before.stage, change.events);
       return change.run.ended_at !== null && change.run.status !== before.status;
     });
+    if (!ended) return;
+    this.#ends++;
     // When this process dies first, the next one does it: the runner refreshes when it starts.
-    if (ended) this.#refresh().catch((error: Error) => console.error(error.message));
+    this.#refresh().catch((error: Error) => console.error(error.message));
   }
 
   /** Saves the events of a change, and signals it. */

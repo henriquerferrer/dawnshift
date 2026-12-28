@@ -130,6 +130,50 @@ test("two starts at once make one run, and the second is told which", async () =
   expect(db.prepare("SELECT count(*) FROM runs").pluck().get()).toBe(1);
 });
 
+/** An engine whose reads of the project take until the test lets go of them, and a run in `merge`. */
+async function mergingWithSlowReads(): Promise<{ letGo: () => void }> {
+  let held: Promise<void> | undefined;
+  let letGo = () => {};
+  engine = new Engine(db, stages, async () => {
+    const read = features;
+    await held;
+    return { id: "example", features: read };
+  });
+  await start();
+  for (const kind of ["done", "done", "done", "merging"] as const) await last().end({ kind });
+  held = new Promise((resolve) => {
+    letGo = resolve;
+  });
+  return { letGo };
+}
+
+test("a start sent while a run is open is refused, though that run merges in the meantime", async () => {
+  const { letGo } = await mergingWithSlowReads();
+  const refused = expect(engine.start("example", "F1.1")).rejects.toThrow(
+    "run 1 is still open: F1.1 Feature F1.1",
+  );
+  features = [feature("F1.1", { group: "done" }), feature("F1.2")];
+  await last().end({ kind: "merged" });
+  letGo();
+  await refused;
+  await settle();
+  expect(read()?.status).toBe("merged");
+  expect(read(2)).toBeUndefined();
+});
+
+test("a start reads the project again when a stopped run turns out to be merged during its read", async () => {
+  const { letGo } = await mergingWithSlowReads();
+  engine.stop(1);
+  const refused = expect(engine.start("example", "F1.1")).rejects.toThrow("F1.1 is done already");
+  features = [feature("F1.1", { group: "done" }), feature("F1.2")];
+  await last().end({ kind: "merged" });
+  letGo();
+  await refused;
+  await settle();
+  expect(read()?.status).toBe("merged");
+  expect(read(2)).toBeUndefined();
+});
+
 test("a run goes from stage to stage, and each change is signalled", async () => {
   await start();
   const steps: [Outcome, Stage][] = [
@@ -176,6 +220,21 @@ test("a stage can save about its run, add events and read them", async () => {
   await end({ kind: "done" });
   expect(last().run).toMatchObject({ stage: "review", session_id: "abc", sent_back: 0 });
 });
+
+test.each<Outcome>([{ kind: "done" }, { kind: "failed", reason: "took too long" }])(
+  "a try that ended as $kind can no longer save about its run",
+  async (outcome) => {
+    await start();
+    const { ctx, end } = last();
+    expect(ctx.signal.aborted).toBe(false);
+    await end(outcome);
+    const after = readRun(db, 1);
+    expect(() => ctx.save({ session_id: "old", sent_back: 1 })).toThrow("this try is over");
+    expect(() => ctx.note("Still here")).toThrow("this try is over");
+    expect(ctx.signal.aborted).toBe(true);
+    expect(readRun(db, 1)).toEqual(after);
+  },
+);
 
 test("a usage limit waits for its reset, and the same stage goes on", async () => {
   await start();
