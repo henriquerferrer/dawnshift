@@ -36,8 +36,13 @@ export function readProject(dir: string): Project {
 
 /** Whether `path`, which need not exist yet, is in `dir` also after following links. */
 function isInside(dir: string, path: string): boolean {
+  return path.startsWith(resolve(dir) + sep) && realPath(path).startsWith(realPath(dir) + sep);
+}
+
+/** Where `path`, which need not exist yet, is after following links. */
+export function realPath(path: string): string {
   let existing = path;
   while (!existsSync(existing)) existing = dirname(existing);
-  const real = resolve(realpathSync(existing), relative(existing, path));
-  return path.startsWith(resolve(dir) + sep) && real.startsWith(realpathSync(dir) + sep);
+  // The native one also gives the names as the disk has them, where that ignores capitals.
+  return resolve(realpathSync.native(existing), relative(existing, path));
 }

@@ -1,15 +1,17 @@
 // The loop in a runner of its own, which is killed with no chance to clean up.
 import { type ChildProcess, fork, spawn } from "node:child_process";
 import { once } from "node:events";
-import { resolve } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { readAnswer, sendCommand } from "../../core/commands.ts";
 import type { CommandAnswer, Stage } from "../../core/contract.ts";
 import { type Db, openDb, write } from "../../core/db/open.ts";
 import { readFeatures } from "../../core/features.ts";
-import { readRun } from "../../core/runs.ts";
+import { type Run, readRun } from "../../core/runs.ts";
 import { databasePath } from "../../core/settings.ts";
 import { Fixture, item } from "../projects/fixture.ts";
+import { createWorkspace } from "../workspace/folders.ts";
 import type { Outcome } from "./machine.ts";
 import type { Tried } from "./restart.worker.ts";
 
@@ -192,4 +194,32 @@ test("Dawnshift's own runner takes the commands, and says that it cannot build y
   expect(await command("stop", { id: 1 })).toEqual({ ok: true, result: null });
   expect(status()).toBe("stopped");
   expect(await command("stop", { id: "1" })).toMatchObject({ ok: false });
+}, 120_000);
+
+test("the workspace of a run that ended goes, also when the runner was killed first; an open run's stays", async () => {
+  const workDir = join(fixture.root, "work");
+  writeFileSync(join(fixture.dir, "settings.json"), JSON.stringify({ workDir }));
+  const create = (id: number) =>
+    createWorkspace(fixture.dir, (readRun(db, id) as { run: Run }).run);
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  const first = create(1);
+  await command("stop", { id: 1 });
+  await kill();
+  expect(existsSync(first), "its stage never ended").toBe(true);
+
+  launch();
+  await command("start", start("F1.2"));
+  await triedAre("build");
+  const second = create(2);
+  await expect.poll(() => existsSync(first), { timeout: PATIENCE }).toBe(false);
+  await kill();
+  launch();
+  await triedAre("build");
+  expect(await command("refresh")).toEqual({ ok: true, result: null });
+  expect(existsSync(second)).toBe(true);
+  await command("stop", { id: 2 });
+  end({ kind: "done" });
+  await expect.poll(() => existsSync(second), { timeout: PATIENCE }).toBe(false);
 }, 120_000);

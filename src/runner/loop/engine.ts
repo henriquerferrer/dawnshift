@@ -55,16 +55,26 @@ export class Engine {
   readonly #db: Db;
   readonly #stages: Stages;
   readonly #refresh: () => Promise<Fresh>;
+  readonly #remove: (run: Run) => Promise<void>;
   /** The tries under way, by run. */
   readonly #tries = new Map<number, AbortController>();
   /** How many times a run has ended here. */
   #ends = 0;
 
-  /** `refresh` reads the project's features again and saves them. */
-  constructor(db: Db, stages: Stages, refresh: () => Promise<Fresh>) {
+  /**
+   * `refresh` reads the project's features again and saves them. `remove` removes the workspace of
+   * a run that ended.
+   */
+  constructor(
+    db: Db,
+    stages: Stages,
+    refresh: () => Promise<Fresh>,
+    remove: (run: Run) => Promise<void> = async () => {},
+  ) {
     this.#db = db;
     this.#stages = stages;
     this.#refresh = refresh;
+    this.#remove = remove;
   }
 
   /** Begins a run for a feature, if that is ready now and no other run is open. */
@@ -111,6 +121,7 @@ export class Engine {
   stop(id: number): void {
     this.#change(id, (run) => (run.status === "stopped" ? undefined : stop(run, clock.now())));
     this.#tries.get(id)?.abort(new Error("the run was stopped"));
+    this.#clean(id);
   }
 
   /** Lets a run that waited go on. It can be part of a larger `write`. */
@@ -147,7 +158,17 @@ export class Engine {
     // What the stage left behind must not save over what comes next.
     controller.abort(new Error("this try is over"));
     this.#change(run.id, (now) => this.#after(now, outcome));
+    this.#clean(run.id);
     this.look();
+  }
+
+  /** Removes the workspace of a run that ended, unless a stage still works in it. */
+  #clean(id: number): void {
+    const run = readRun(this.#db, id)?.run;
+    if (!run || run.ended_at === null || this.#tries.has(id)) return;
+    this.#remove(run).catch((error: Error) => {
+      console.error(`the workspace of run ${id} is still there: ${error.message}`);
+    });
   }
 
   #context(id: number, signal: AbortSignal): Context {
