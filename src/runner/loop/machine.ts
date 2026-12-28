@@ -1,5 +1,5 @@
 // What becomes of a run. Pure: the engine reads the row, asks here, and saves the answer.
-import type { EventKind, Stage, Status } from "../../core/contract.ts";
+import type { EventKind, Question, Stage, Status } from "../../core/contract.ts";
 import type { Run } from "../../core/runs.ts";
 
 /** A finding that the fixer left as it was, and why. */
@@ -10,7 +10,8 @@ export type Outcome =
   | { kind: "done"; dismissed?: readonly Dismissal[] }
   | { kind: "findings"; findings: readonly [string, ...string[]] }
   | { kind: "nothing_to_fix"; reason: string }
-  | { kind: "asked" }
+  /** `toolUseId`: the agent's call that waits for the answer. */
+  | { kind: "asked"; toolUseId: string; question: Question }
   /** `resumeAt`: when the plan can be used again, or null when Claude did not say. */
   | { kind: "usage_limit"; resumeAt: number | null }
   | { kind: "behind" }

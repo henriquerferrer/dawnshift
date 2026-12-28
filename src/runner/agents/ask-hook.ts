@@ -2,8 +2,7 @@
 // turn, and it is answered when the session goes on.
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-
-export type Question = { text: string; options: { label: string; description: string }[] };
+import { Question } from "../../core/contract.ts";
 
 /** `text` is the label of an option, or the owner's own words. */
 export type Answer = { toolUseId: string; question: Question; text: string };
@@ -15,8 +14,8 @@ export const ASK = "AskUserQuestion";
 const Asked = z.object({
   questions: z.tuple([
     z.object({
-      question: z.string(),
-      options: z.array(z.object({ label: z.string(), description: z.string() })),
+      question: Question.shape.text,
+      options: Question.shape.options,
       multiSelect: z.literal(false).optional(),
     }),
   ]),

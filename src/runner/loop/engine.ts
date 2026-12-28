@@ -4,7 +4,9 @@ import { clock } from "../../core/clock.ts";
 import type { Stage } from "../../core/contract.ts";
 import { type Db, write } from "../../core/db/open.ts";
 import { openRun, type Run, type RunEvent, readRun } from "../../core/runs.ts";
+import type { Answer } from "../agents/ask-hook.ts";
 import type { Fresh } from "../projects/refresh.ts";
+import { closeQuestion, latestAnswer, saveQuestion, sendAnswer } from "../questions.ts";
 import {
   type Change,
   type NewEvent,
@@ -39,6 +41,11 @@ export type Context = {
   note(text: string, detail?: string): void;
   /** The run's events so far, oldest first. */
   events(): RunEvent[];
+  /**
+   * The owner's latest answer in this stage, for the agent that asked. Each try of the stage gets
+   * it, because the one before may have ended with the agent not told yet.
+   */
+  answer(): Answer | undefined;
 };
 
 /**
@@ -120,7 +127,11 @@ export class Engine {
 
   /** Ends the run now, without waiting for its stage. A run that is stopped already stays so. */
   stop(id: number): void {
-    this.#change(id, (run) => (run.status === "stopped" ? undefined : stop(run, clock.now())));
+    this.#change(id, (run) => {
+      if (run.status === "stopped") return undefined;
+      closeQuestion(this.#db, id);
+      return stop(run, clock.now());
+    });
     this.#tries.get(id)?.abort(new Error("the run was stopped"));
     this.#clean(id);
   }
@@ -137,6 +148,9 @@ export class Engine {
     if (!run || this.#tries.has(run.id)) return;
     if (run.resume_at !== null && run.resume_at > clock.now()) return;
     if (run.status === "waiting_usage") this.resume(run.id, "usage_reset");
+    if (run.status === "waiting_answer") {
+      sendAnswer(this.#db, run.id, () => this.resume(run.id, "answer"));
+    }
     if (run.status === "running") void this.#try(run);
   }
 
@@ -150,7 +164,7 @@ export class Engine {
     this.#tries.set(run.id, controller);
     let outcome: Outcome;
     try {
-      outcome = await this.#stages[run.stage](run, this.#context(run.id, controller.signal));
+      outcome = await this.#stages[run.stage](run, this.#context(run, controller.signal));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       outcome = { kind: error instanceof Stuck ? "stuck" : "failed", reason };
@@ -172,7 +186,8 @@ export class Engine {
     });
   }
 
-  #context(id: number, signal: AbortSignal): Context {
+  #context(run: Run, signal: AbortSignal): Context {
+    const { id } = run;
     return {
       signal,
       save: (changes) => {
@@ -185,6 +200,7 @@ export class Engine {
         this.#change(id, (run) => ({ run, events }));
       },
       events: () => readRun(this.#db, id)?.events ?? [],
+      answer: () => latestAnswer(this.#db, run),
     };
   }
 
@@ -193,7 +209,9 @@ export class Engine {
     if (run.status === "stopped" && outcome.kind !== "merged") return undefined;
     const facts = { now: clock.now(), foundIn: this.#foundIn(run.id) };
     try {
-      return next(run, outcome, facts);
+      const change = next(run, outcome, facts);
+      if (outcome.kind === "asked") saveQuestion(this.#db, run.id, outcome);
+      return change;
     } catch (error) {
       // A mistake in the stage, which another try would make again.
       return next(run, { kind: "stuck", reason: (error as Error).message }, facts);

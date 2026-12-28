@@ -10,6 +10,7 @@ import {
   USAGE_LIMIT_ERROR_PREFIXES,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import type { Question } from "../../core/contract.ts";
 import type { Run } from "../../core/runs.ts";
 import { claude } from "../../core/settings.ts";
 import { checkContainer } from "../container/check.ts";
@@ -20,7 +21,7 @@ import { readFollowed, withFreshCheckout } from "../projects/checkout.ts";
 import type { Project } from "../projects/project.ts";
 import type { Command } from "../workspace/commits.ts";
 import { projectOf } from "../workspace/folders.ts";
-import { type Answer, ASK, askHook, ONE_AT_A_TIME, type Question, questionIn } from "./ask-hook.ts";
+import { type Answer, ASK, askHook, ONE_AT_A_TIME, questionIn } from "./ask-hook.ts";
 
 /** How the work of an agent ended. */
 export type Ending<T = unknown> =
@@ -49,7 +50,7 @@ export type AgentRequest<T = unknown> = {
   /** What a resumed session is told, such as why its work came back. "Go on", unless said otherwise. */
   message?: string;
   /** The owner's answer to the question that the resumed session ended with. */
-  answer?: Answer;
+  answer?: Answer | undefined;
   /** What the agent has to hand in at the end. */
   schema: z.ZodType<T>;
   /** Ends the agent when it is aborted. */
