@@ -1,7 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { EmptyState } from "../app/components/ui/EmptyState.tsx";
+import { waitingQuery } from "../app/functions/waiting.ts";
+import { Waiting } from "../app/screens/Waiting.tsx";
 
 export const Route = createFileRoute("/waiting")({
-  staticData: { kind: "page", title: "Waiting", nav: "waiting", states: ["empty"] },
-  component: () => <EmptyState>Nothing needs you right now.</EmptyState>,
+  staticData: {
+    kind: "page",
+    title: "Waiting",
+    nav: "waiting",
+    states: ["ready", "loading", "empty", "failed"],
+  },
+  loader: async ({ context: { queryClient } }) => void (await queryClient.query(waitingQuery)),
+  component: Waiting,
 });

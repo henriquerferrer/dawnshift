@@ -1,5 +1,5 @@
 // What only shows when the built app runs. The build is the test's own, so no other needs to be there.
-import { appendFileSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
@@ -17,11 +17,6 @@ let functions: { id: string; name: string }[];
 
 beforeAll(async () => {
   copy = copyProject();
-  // The build leaves out server functions that no screen uses yet. F1.10 brings the screen.
-  appendFileSync(
-    join(copy, "src/routes/waiting.tsx"),
-    'export * as functions from "../app/functions/waiting.ts";\n',
-  );
   const { status, output } = build(copy);
   if (status !== 0) throw new Error(output);
   functions = JSON.parse(readFileSync(join(copy, ".output/server-functions.json"), "utf8"));

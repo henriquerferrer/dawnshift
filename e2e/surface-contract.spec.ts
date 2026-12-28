@@ -150,7 +150,7 @@ test("a screen that failed while the connection was lost opens once it is back",
   await app.start();
   await page.goto(`${app.url}/waiting`);
   await page.waitForLoadState("networkidle");
-  // No screen reads anything yet, so this one is made to.
+  // This screen reads nothing yet, so it is made to.
   await page.evaluate(() => {
     const runs = window.__TSR_ROUTER__?.routesById["/runs/"];
     if (!runs) throw new Error("there is no such route");

@@ -10,6 +10,7 @@ import {
 import { useEffect, useState } from "react";
 import { AppShell } from "../app/components/AppShell.tsx";
 import { runnerQuery } from "../app/functions/status.ts";
+import { waitingQuery } from "../app/functions/waiting.ts";
 import { followChanges } from "../app/live.ts";
 import { screenOf } from "../app/route-data.ts";
 import theme from "../app/theme.css?url";
@@ -18,7 +19,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   // What an address without a route shows. The routes below say this for themselves.
   staticData: { kind: "page", title: "Page not found" },
   // A failure here must not take every screen with it: the shell keeps what it last knew.
-  loader: ({ context: { queryClient } }) => queryClient.query(runnerQuery).catch(() => {}),
+  loader: ({ context: { queryClient } }) =>
+    Promise.allSettled([queryClient.query(runnerQuery), queryClient.query(waitingQuery)]).then(
+      () => {},
+    ),
   // Signals keep it up to date from here on.
   staleTime: Number.POSITIVE_INFINITY,
   head: ({ matches }) => ({
@@ -42,6 +46,7 @@ function Root() {
   // A device on /pair, the one page without navigation, may not read anything yet.
   const inside = useMatches({ select: (matches) => screenOf(matches)?.staticData.nav !== "none" });
   const { data: runner, isError, refetch } = useQuery({ ...runnerQuery, enabled: inside });
+  const waiting = useQuery({ ...waitingQuery, enabled: inside });
   const [connected, setConnected] = useState(true);
   useEffect(() => {
     if (!inside) return;
@@ -62,6 +67,8 @@ function Root() {
           reconnecting={!connected}
           runnerSilent={inside && runner?.alive === false}
           onReadRunner={inside && isError ? () => void refetch() : undefined}
+          waiting={waiting.data && waiting.data.questions.length + waiting.data.stuck.length}
+          onReadWaiting={inside && waiting.isError ? () => void waiting.refetch() : undefined}
         >
           <Outlet />
         </AppShell>
