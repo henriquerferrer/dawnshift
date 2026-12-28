@@ -11,7 +11,7 @@ The item file `roadmap/F1.10.md` is the spec; this note adds what it leaves open
 | the same, 12 seconds later | the answer, and that it is saved; no Undo |
 | closed, with nothing of the owner's unsent | no card |
 | closed, with text that was typed, or an answer or Undo that was refused | why, the text, Close |
-| closed, after an answer whose reply was lost | that it may have been sent, Close |
+| closed, after an answer or Undo whose reply was lost | that it may have been sent, Close |
 
 An answer that could not be saved leaves the answers and the text where they are. The reason is under
 the field for text, and under the buttons for an option.
@@ -66,7 +66,7 @@ a list". Mobbin, for structure:
 | tap, Undo shown, card and count go, still on Waiting | `e2e/waiting.spec.ts`, "one tap on the recommended answer" |
 | Undo and focus | the same file, "Undo brings the answers back" |
 | refused answers, and another device | the same file, "an answer that is empty, too long or not received", "an answer that comes second", "a question that was answered on another device", "a stopped run closes its question" |
-| the same with a reply that is lost, a list that cannot be read, or a refusal that comes late | the same file, the tests from "an answer whose reply is lost" to "a tap on Undo is told" |
+| the same with a reply that is lost, a list that cannot be read, or a refusal that comes late | the same file, the tests from "an answer whose reply is lost" to "an Undo whose reply is lost" |
 | typed text and a tap on Waiting | the same file, "a tap on Waiting when reads fail" |
 | no recommended option | the same file, "without a recommended option" |
 | the longest question at 360px | the same file, "the longest question" |

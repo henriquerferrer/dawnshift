@@ -70,6 +70,16 @@ const SAID = {
   refused: "The answer could not be undone, and what became of it could not be read.",
 };
 
+const TOO_LATE = "It is too late to undo. The answer was sent, or the run was stopped.";
+
+/** The same, for a question that is no longer in the list. */
+const NOT_UNDONE = {
+  no_reply:
+    "This question is no longer open. No reply came to your Undo, so the answer may have been sent.",
+  too_late: TOO_LATE,
+  refused: TOO_LATE,
+};
+
 type Props = {
   question: OpenQuestion;
   /** Whether the question is still in the list. */
@@ -110,9 +120,8 @@ export function QuestionCard({ question, open, onHold, focusLost }: Props) {
   if (!answered && undo) setUndo(undefined);
 
   const unsent = /\S/.test(text) && (!answered || (answer !== mine && answer !== text));
-  const notUndone = undo === "too_late" || undo === "refused";
   // While a reply is on its way too, or a refusal could come to a card that is gone.
-  const holds = busy || undoing || unsent || lost || refusal !== undefined || notUndone;
+  const holds = busy || undoing || unsent || lost || refusal !== undefined || undo !== undefined;
   useEffect(() => onHold(question, holds), [onHold, question, holds]);
 
   const group = useRef<HTMLDivElement>(null);
@@ -179,9 +188,10 @@ export function QuestionCard({ question, open, onHold, focusLost }: Props) {
   async function takeBack() {
     setUndoing(true);
     setUndo(undefined);
+    // The owner has read it. Once this Undo works, it would say that another device took it back.
+    setRefusal(undefined);
     try {
       if (await undoAnswer({ data: { id } })) {
-        setRefusal(undefined);
         setMine(undefined);
         learn({ ...question, answer: null });
         await readAgain();
@@ -231,8 +241,8 @@ export function QuestionCard({ question, open, onHold, focusLost }: Props) {
             <span id={label} className="flex flex-col gap-1">
               {closed ? (
                 <span className="whitespace-pre-line">
-                  {notUndone ? (
-                    "It is too late to undo. The answer was sent, or the run was stopped."
+                  {undo ? (
+                    NOT_UNDONE[undo]
                   ) : (
                     <WhyClosed
                       refusal={refusal}

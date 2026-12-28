@@ -403,6 +403,75 @@ test("a tap on Undo is told that it is too late, though the list says so first",
   await expect(nothing(page)).toBeVisible();
 });
 
+test("an Undo that did not get through keeps the card when the answer is sent", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await page.route(FUNCTIONS, (route) =>
+    route.request().method() === "POST" ? route.abort() : route.fallback(),
+  );
+  await undo(page).click();
+  await expect(main(page)).toContainText("may be that the answer was not taken back");
+  await sendWhenDue(db);
+  await expect(main(page)).toContainText("no longer open");
+  await expect(main(page)).toContainText("the answer may have been sent");
+  await expect(focused(page)).toBeVisible();
+  await checkLayout(page, "waiting");
+  await button(page, "Close").click();
+  await expect(nothing(page)).toBeVisible();
+});
+
+test("an Undo pressed offline keeps the card when the answer was sent meanwhile", async ({
+  app,
+  context,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  ask(db);
+  await open(app, page);
+  await recommended(page).click();
+  await expect(undo(page)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await context.setOffline(true);
+  await undo(page).click();
+  await expect(main(page)).toContainText("may be that the answer was not taken back");
+  await sendWhenDue(db);
+  await context.setOffline(false);
+  await expect(inNavigation(page)).toHaveText(/^Waiting\s*$/, { timeout: 20_000 });
+  await expect(main(page)).toContainText("the answer may have been sent");
+  await button(page, "Close").click();
+  await expect(nothing(page)).toBeVisible();
+});
+
+test("an Undo whose reply is lost is not said to be another device's", async ({
+  app,
+  db,
+  page,
+}) => {
+  const id = ask(db);
+  await deafen(page);
+  await app.start();
+  await page.goto(`${app.url}/waiting`);
+  // Until the tap the page must not learn of the other answer.
+  const readsWork = await failReads(page);
+  answerQuestion(db, { id, option: "Drop the index" });
+  await recommended(page).click();
+  await expect(main(page)).toContainText("Already answered: Drop the index");
+  await readsWork();
+  await loseReplies(page);
+  await undo(page).click();
+  await expect(recommended(page)).toBeFocused();
+  expect(savedAnswer(db)).toBeNull();
+  await expect(main(page)).not.toContainText("Another device");
+});
+
 test("a tap on Waiting when reads fail keeps the screen and the text", async ({
   app,
   db,
