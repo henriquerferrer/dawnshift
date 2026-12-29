@@ -6,7 +6,7 @@ import { type CommandAnswer, RunId } from "../../core/contract.ts";
 import { appDb } from "../db.server.ts";
 
 /** What the runner made of a command. `run` is the run it was about, if the result names one. */
-export type Answer = { ok: true; run: number | null } | { ok: false; reason: string };
+export type Answer = { ok: true; run: number | null } | Extract<CommandAnswer, { ok: false }>;
 
 const forPage = (answer: CommandAnswer): Answer =>
   answer.ok ? { ok: true, run: RunId.safeParse(answer.result).data?.id ?? null } : answer;

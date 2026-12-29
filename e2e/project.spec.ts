@@ -540,6 +540,176 @@ test("a refused start shows the reason beside the button, and the row stays open
   await expect(focused(page)).toBeVisible();
 });
 
+test("a feature that was refused as not ready leaves Ready once a list has it as done", async ({
+  app,
+  db,
+  page,
+  repository,
+}) => {
+  test.setTimeout(60_000);
+  await app.startRunner(RUNNER);
+  await open(app, page);
+  await row(page, /^F1\.2/).click();
+  repository.commit(item("F1.2", { status: "blocked" }));
+  await start(page).click();
+  await expect(group(page, "Ready")).toContainText("F1.2 is not ready");
+
+  repository.commit(item("F1.2", { status: "done" }));
+  sendCommand(db, "refresh");
+  await expect(row(page, /^F1\.3/)).toBeVisible();
+  await expect(main(page)).not.toContainText("F1.2 Feature");
+
+  // What was said of the press is not said again when the feature is ready once more.
+  repository.commit(item("F1.2"));
+  sendCommand(db, "refresh");
+  await expect(row(page, /^F1\.2/)).toBeVisible();
+  await expect(main(page)).not.toContainText("Not started");
+});
+
+test("a feature that was refused as done keeps its row until that is closed", async ({
+  app,
+  db,
+  page,
+  repository,
+}) => {
+  test.setTimeout(60_000);
+  await app.startRunner(RUNNER);
+  await open(app, page);
+  await row(page, /^F1\.2/).click();
+  repository.commit(item("F1.2", { status: "done" }));
+  await start(page).click();
+  const ready = group(page, "Ready");
+  await expect(ready).toContainText("F1.2 is done already");
+  await expect(row(page, /^F1\.3/)).toBeVisible();
+
+  repository.commit(item("F1.4"));
+  sendCommand(db, "refresh");
+  await expect(row(page, /^F1\.4/)).toBeVisible();
+  await expect(row(page, /^F1\.2/)).toHaveAttribute("aria-expanded", "true");
+  await expect(ready).toContainText("F1.2 is done already");
+
+  await row(page, /^F1\.4/).click();
+  await expect(row(page, /^F1\.2/)).toHaveCount(0);
+  await expect(main(page)).not.toContainText("F1.2 is done already");
+});
+
+test("a feature that the project does not have any more keeps its row, until a list has it as done", async ({
+  app,
+  db,
+  page,
+}) => {
+  fill(app, db);
+  await open(app, page);
+  await row(page, /^F2\.5/).click();
+  await start(page).click();
+  await expect.poll(() => count(db, "commands")).toBe(1);
+  const reason = "caduceus has no feature F2.5";
+  const id = claimCommand(db)?.id as number;
+  answerCommand(db, id, { ok: false, reason, feature: "missing" });
+  await expect(group(page, "Ready")).toContainText(reason);
+  saveFeatures(db, "caduceus", { features: [{ ...NOT_READY, reason: "was put off" }] });
+  await expect(group(page, "Not ready")).toContainText("was put off");
+  await expect(group(page, "Ready")).toContainText(reason);
+
+  saveFeatures(db, "caduceus", { features: [{ ...READY, group: "done" }, NOT_READY] });
+  await expect(main(page)).toContainText("No feature is ready to build.");
+  await expect(main(page)).not.toContainText(reason);
+});
+
+/** Refusals that are not about the feature. Each returns once the page shows the reason. */
+const NOT_ABOUT_IT: Record<string, (db: Db, page: Page, repository: Fixture) => Promise<void>> = {
+  "the repository could not be reached": async (_, page, repository) => {
+    renameSync(repository.origin, `${repository.origin}-away`);
+    await start(page).click();
+    await expect(group(page, "Ready")).toContainText("Not started: ");
+    renameSync(`${repository.origin}-away`, repository.origin);
+  },
+  "a run was still open": async (db, page) => {
+    // The page does not hear of the run, or it would not offer Start.
+    const { lastInsertRowid: id } = write(db, () =>
+      db
+        .prepare(
+          `INSERT INTO runs
+             (project_id, feature_id, feature_title, feature_body, stage, status, reason, started_at)
+           VALUES ('caduceus', 'F1.1', 'Feature F1.1', '', 'build', 'stuck', 'a reason', ?)`,
+        )
+        .run(Date.now()),
+    );
+    await start(page).click();
+    await expect(group(page, "Ready")).toContainText(`Not started: run ${id} is still open`);
+    endRun(db, Number(id), "stopped");
+  },
+};
+
+for (const [name, refuse] of Object.entries(NOT_ABOUT_IT)) {
+  test(`after a Start refused because ${name}, a new list decides alone`, async ({
+    app,
+    db,
+    page,
+    repository,
+  }) => {
+    test.setTimeout(90_000);
+    await app.startRunner(RUNNER);
+    await open(app, page);
+    const ready = group(page, "Ready");
+    await row(page, /^F1\.2/).click();
+    await refuse(db, page, repository);
+    await expect(row(page, /^F1\.2/)).toHaveAttribute("aria-expanded", "true");
+
+    // Not ready any more: with the reason from the list, and without what was said of the press.
+    repository.commit(item("F1.2", { depends_on: "[F1.1]" }));
+    sendCommand(db, "refresh");
+    const notReady = group(page, "Not ready").getByRole("listitem");
+    await expect(notReady).toHaveText([/^F1\.2.*F1\.1/, /^F1\.3.*F1\.2/]);
+    await expect(row(page, /^F1\.2/)).toHaveCount(0);
+    await expect(main(page)).not.toContainText("Not started");
+
+    repository.commit(item("F1.2"));
+    sendCommand(db, "refresh");
+    await expect(row(page, /^F1\.2/)).toBeVisible();
+    await expect(main(page)).not.toContainText("Not started");
+
+    // Done, though no run of Dawnshift merged it.
+    await refuse(db, page, repository);
+    repository.commit(item("F1.2", { status: "done" }));
+    sendCommand(db, "refresh");
+    await expect(row(page, /^F1\.3/)).toBeVisible();
+    await expect(ready).not.toContainText("F1.2");
+    await expect(main(page)).not.toContainText("Not started");
+  });
+}
+
+test("what had the focus goes while the owner is in another tab, and the focus is there again", async ({
+  app,
+  db,
+  page,
+  context,
+}) => {
+  fill(app, db);
+  await open(app, page);
+  await row(page, /^F2\.5/).press("Enter");
+  await start(page).focus();
+  // Else Playwright has the page believe that it always has the focus.
+  const devtools = await context.newCDPSession(page);
+  await devtools.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  const hasFocus = () => page.evaluate(() => document.hasFocus());
+  await page.bringToFront();
+  await expect.poll(hasFocus).toBe(true);
+  await expect(start(page)).toBeFocused();
+
+  const other = await context.newPage();
+  await other.bringToFront();
+  await expect.poll(hasFocus).toBe(false);
+  const renewal = { ...NOT_READY, group: "ready", reason: null } as const;
+  saveFeatures(db, "caduceus", { features: [{ ...READY, group: "done" }, renewal] });
+  await expect(row(page, /^F2\.6/)).toHaveCount(1);
+  await expect(row(page, /^F2\.5/)).toHaveCount(0);
+
+  await page.bringToFront();
+  await expect.poll(hasFocus).toBe(true);
+  await expect(focused(page)).toBeVisible();
+});
+
 test("an open row shows what the feature is, one at a time", async ({ app, db, page }) => {
   fill(app, db);
   const long = "x".repeat(120);

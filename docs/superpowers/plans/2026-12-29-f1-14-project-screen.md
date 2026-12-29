@@ -8,3 +8,10 @@
 - [x] Look at the screen on a phone and a computer, with a long feature and with failures, and fix what is off
 - [x] Run the specs of the other screens, the shell and the contract, which this touches
 - [x] Break the rules once and see their tests fail
+
+## After the second review
+
+- [x] Bring `main` in
+- [x] Tests for what the lists say after each kind of refusal, for the kind in the answer, and for the focus with another tab in front; see them fail
+- [x] The kind of a refusal in `CommandAnswer`, what is done in the reading, and the rule on the screen
+- [x] `src/app/focus.ts`: a blur of the whole tab or window

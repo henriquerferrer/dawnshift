@@ -9,7 +9,7 @@ import { createDataDir, databasePath } from "../core/settings.ts";
 import { ClaudeRunner } from "./agents/runner.ts";
 import { checkBeforeStart, checkContainer } from "./container/check.ts";
 import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
-import { Engine, type Stages } from "./loop/engine.ts";
+import { Engine, type Stages, UnfitFeature } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { buildStage } from "./stages/build.ts";
 import { checksStage } from "./stages/checks.ts";
@@ -56,7 +56,12 @@ async function carryOut(db: Db, { id, kind, payload }: Command, handlers: Handle
     if (!handler) throw new Error(`the runner does not know the command ${kind}`);
     answer = { ok: true, result: asJson(kind, await handler(payload, db)) };
   } catch (error) {
-    answer = { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    const reason = error instanceof Error ? error.message : String(error);
+    answer = {
+      ok: false,
+      reason,
+      ...(error instanceof UnfitFeature && { feature: error.feature }),
+    };
   }
   answerCommand(db, id, answer);
 }

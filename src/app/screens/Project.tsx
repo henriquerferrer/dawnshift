@@ -71,16 +71,12 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
   const focus = useKeptFocus(top, () => action.current?.querySelector<HTMLElement>("a, button"));
 
   const ready = [...(list?.ready ?? [])];
-  // The runner can refuse a feature because it is not ready any more. Its row stays, to say so, but
-  // not when the feature has merged since.
-  const held =
-    tried &&
-    typeof tried.end !== "string" &&
-    tried.feature.id === open &&
-    !ready.some((feature) => feature.id === open) &&
-    !hasMerged(tried, runs)
-      ? tried
-      : undefined;
+  // A list without the feature takes its row away, and with it what was said of the press. Not when
+  // the row has something to say that the lists do not.
+  const isGone = tried && !ready.some(({ id }) => id === tried.feature.id);
+  const stays = tried && isHeld(tried, list?.done ?? []);
+  if (isGone && !stays) setTried(undefined);
+  const held = isGone && stays && tried.feature.id === open ? tried : undefined;
   // Once there was another run, "nothing was started" would seem to be about that one.
   const outdated = typeof tried?.end === "string" && (openRun !== null || hasNewRun(tried, runs));
   if (held) ready.splice(held.place, 0, held.feature);
@@ -176,14 +172,15 @@ function hasNewRun({ runsBefore }: Try, runs: RunSummary[]): boolean {
   return runs.some(({ id }) => !runsBefore.some((before) => before.id === id));
 }
 
-/** Whether the feature has merged since the press. */
-function hasMerged({ feature, runsBefore }: Try, runs: RunSummary[]): boolean {
-  return runs.some(
-    ({ id, feature_id, status }) =>
-      feature_id === feature.id &&
-      status === "merged" &&
-      !runsBefore.some((before) => before.id === id && before.status === "merged"),
-  );
+/**
+ * Whether the row of a feature that is not listed as ready any more stays, until it is closed: while
+ * the press is under way, and when the feature itself was the reason to refuse it. Once the feature is
+ * done, it stays only if that was the reason.
+ */
+function isHeld({ feature, end }: Try & { end?: Failure }, done: string[]): boolean {
+  if (!end) return true;
+  if (typeof end === "string" || !end.feature) return false;
+  return end.feature === "done" || !done.includes(feature.id);
 }
 
 function Group({ name, children }: { name: string; children: ReactNode }) {

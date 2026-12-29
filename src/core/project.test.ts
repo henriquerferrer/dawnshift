@@ -118,3 +118,18 @@ test("a feature that merged after the list was read is not ready", () => {
   saveFeatures(db, "example", { features, readAt: 1001 });
   expect(ready()).toEqual(["F1.1", "F1.2", "F1.3", "F1.4"]);
 });
+
+test("the overview names what is done, also when it merged after the list was read", () => {
+  const features = [feature("F1.1", "done"), feature("F1.2", "ready"), feature("F1.3", "ready")];
+  saveFeatures(db, "example", { features, readAt: 1000 });
+  write(db, () =>
+    db
+      .prepare(
+        `INSERT INTO runs
+           (project_id, feature_id, feature_title, feature_body, stage, status, started_at, ended_at)
+         VALUES ('example', 'F1.2', 'Title', '', 'merge', 'merged', 1, 1001)`,
+      )
+      .run(),
+  );
+  expect(readOverview(db, "example").list?.done.toSorted()).toEqual(["F1.1", "F1.2"]);
+});

@@ -40,11 +40,13 @@ export function currentProject(dir: string): ProjectName | undefined {
 export type Overview = {
   /** The time of this reading, by the clock that `readAt` is from. */
   now: number;
-  /** The last list that could be read, without what is done. Null when none ever was. */
+  /** The last list that could be read. Null when none ever was. */
   list: {
     /** `text` is the item file without its header. */
     ready: { id: string; title: string; text: string }[];
     notReady: { id: string; title: string; reason: string }[];
+    /** The ids of what is done, by the list or because a run has merged it since. */
+    done: string[];
   } | null;
   readAt: number | null;
   /** Why the latest try to read the list failed, or null when it did not. */
@@ -71,6 +73,9 @@ export function readOverview(db: Db, projectId: string): Overview {
         notReady: features
           .filter(({ group }) => group === "not_ready")
           .map(({ id, title, reason }) => ({ id, title, reason: reason ?? "" })),
+        done: features
+          .filter(({ id, group }) => group === "done" || merged.includes(id))
+          .map(({ id }) => id),
       },
       readAt,
       reason,

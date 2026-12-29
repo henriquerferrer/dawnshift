@@ -7,7 +7,9 @@ The item file `roadmap/F1.14.md` is the spec; this note adds what it leaves open
 | What happens | What the page does |
 |---|---|
 | the runner starts the run | goes to the run |
-| the runner refuses | the reason under the button; the row stays, also when the feature is no longer ready, unless a run has merged it since |
+| the runner refuses, because the feature is not ready or the project does not have it | the reason under the button; the row stays, also when the list has the feature elsewhere, until it is closed, another one is opened, or a list has the feature as done |
+| the runner refuses, because the feature is done already | the same, but the row stays also when the list has the feature as done |
+| the runner refuses for another reason | the reason under the button, for as long as the list has the feature as ready |
 | 15 seconds without an answer, and the command is taken back | says that the runner is not answering and that nothing was started |
 | the same, but the runner has the command | says that it takes longer than usual, and goes on waiting |
 | the reply to taking it back is lost | asks again after two seconds |
@@ -19,6 +21,13 @@ Check again goes the same way, with the command `refresh`.
 
 ## Decisions
 
+- **A refusal names what was wrong with the feature** (`feature` in `CommandAnswer`: `not_ready`, `done` or
+  `missing`), and has no such key when the reason is another. The page goes by that and not by the words.
+- **The reading names the features that are done**, by the list or because a run has merged them since. So a
+  merge counts the same whether a run of Dawnshift made it or not.
+- **What was said of a press is forgotten when its row goes**, so it does not come back with the row.
+- **A blur that leaves the element active does not count as losing the focus** (`src/app/focus.ts`): it is the
+  tab or the window that lost it.
 - **The app reads `projects.json` for the project's id and name.** The runner reads the same file before
   each refresh, so the two agree, and the database needs no new column. The check of the id and the name is
   shared (`ProjectName` in `src/core/project.ts`); the rest of the entry stays the runner's.
@@ -62,6 +71,9 @@ In `e2e/project.spec.ts`, unless another file is named.
 |---|---|
 | Start lands on the run, Back returns | "Start lands on the run, and Back returns to Project" |
 | a refresh that changes the lists | "a refresh that changes the lists shows without a reload", and "after a Start …, a feature that merges leaves Ready" |
+| what the lists say after a refused start | "after a Start refused because …, a new list decides alone", "a feature that was refused as not ready leaves Ready once a list has it as done", "a feature that was refused as done keeps its row until that is closed", "a feature that the project does not have any more keeps its row, until a list has it as done" |
+| the answer says whether it was about the feature | `src/runner/loop/restart.test.ts`, "a refused start says whether the refusal was about the feature" |
+| the focus goes while the owner is in another tab | "what had the focus goes while the owner is in another tab, and the focus is there again" |
 | a refresh that fails, and works again | "a refresh that fails shows the age of the list, until one works again" |
 | what becomes of a run | "what becomes of a run changes Runs and Start without a reload" |
 | Start twice | "pressing Start twice quickly creates one run" |
