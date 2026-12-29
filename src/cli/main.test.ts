@@ -13,6 +13,7 @@ import { type Db, openDb, write } from "../core/db/open.ts";
 import { listDevices, pairDevice } from "../core/devices.ts";
 import { beat } from "../core/runner-status.ts";
 import { databasePath, logPath, type Settings } from "../core/settings.ts";
+import { updatePath } from "../core/update.ts";
 import { doctor as checkUp } from "./doctor.ts";
 
 let dir: string;
@@ -311,3 +312,16 @@ test.each([
   expect(stdout).toBe("");
   expect(status).toBe(1);
 });
+
+test("doctor says that the runner is on hold after an update that did not finish", async () => {
+  writeFileSync(updatePath(dir), "{}");
+  const db = openDb(databasePath(dir), "normal");
+  beat(db, "1");
+  const { stdout, status } = dawnshift("doctor");
+  expect(stdout).toMatch(/FAILED +The runner: it is on hold, .*not looked at/);
+  expect(stdout).toMatch(/Fix: .*just update/);
+  expect(status).toBe(1);
+  // It would wait for the end of the hold.
+  expect(claimCommand(db)).toBeUndefined();
+  db.close();
+}, 60_000);

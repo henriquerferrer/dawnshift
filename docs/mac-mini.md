@@ -30,6 +30,28 @@ dawnshift pair     # lets your phone in
 Running `just install-service` again is safe. It keeps the token, `projects.json` and the clone, builds the
 rest again, and restarts both services, so better not during a run.
 
+## Update
+
+```bash
+just update
+```
+
+It builds the newest version of the default branch in a folder of its own, in `~/.dawnshift/versions`,
+while Dawnshift goes on. Then it stops both services for a moment, copies the database and starts the new
+version. A run that is open carries on afterwards.
+
+The new version has a minute to show that both services work. Until then it takes no commands, does no
+work and sends no alerts. If it does not work, the version before and its database are put back by
+themselves. An answer that you gave in that minute is then lost, so the question shows again, and a device
+that you paired has to be paired again. A Stop, a Start that you withdrew, an answer that you undid and a
+device that you removed stay as you left them.
+
+- Run it in the same copy of the repository as before. The services do not use that copy after the first
+  update, and it is not changed. `just install-service` there installs the version that runs again.
+- After an update, use `dawnshift doctor` and not `just doctor`, which would look with the old copy.
+- If the update itself is cut off, such as by a power cut, run `just update` again: it first goes back to
+  the version before. `dawnshift doctor` says when that is needed.
+
 ## The two services
 
 | | Label | Log |

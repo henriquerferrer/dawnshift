@@ -1,4 +1,5 @@
-// A home folder and stand-ins for a Mac's programs, for the tests of `install-service`.
+// A home folder and stand-ins for a Mac's programs, for the tests of `install-service`
+// and `update`.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {

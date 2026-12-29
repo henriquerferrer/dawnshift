@@ -8,7 +8,7 @@ export type Mode = "normal" | "demo";
 export type Migration = (db: Db) => void;
 
 /** How long to wait, in milliseconds, for another program to let go of the file. */
-const PATIENCE = 10_000;
+export const PATIENCE = 10_000;
 
 export function openDb(path: string, mode: Mode, migrations = MIGRATIONS): Db {
   const db = new Database(path, { timeout: PATIENCE });

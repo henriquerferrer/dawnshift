@@ -60,6 +60,10 @@ start-runner:
 install-service *args:
     bash scripts/install-service.sh {{ args }}
 
+# Updates Dawnshift on this Mac to the newest version, and goes back when that does not work.
+update:
+    bash scripts/update.sh
+
 # Looks for what is missing on this Mac, and says how to fix it.
 doctor:
     node src/cli/main.ts doctor

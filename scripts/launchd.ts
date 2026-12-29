@@ -1,8 +1,14 @@
-// The two services that launchd keeps running for the logged-in user.
+// What leads this Mac to a copy of Dawnshift: the two services that launchd keeps running for the
+// logged-in user, and the `dawnshift` command. An update calls `services` and `command` of the version
+// that it installs, so their names, what they take and
+// the paths that they return have to stay.
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { logPath } from "../src/core/settings.ts";
 import { PROGRAM_PATH } from "../src/runner/projects/checkout.ts";
+import { look, quoted, run } from "./shell.ts";
 
 export type Service = {
   label: string;
@@ -42,6 +48,70 @@ export function services(node: string, root: string, dir: string): Service[] {
     });
     return { label, path: join(homedir(), "Library/LaunchAgents", `${label}.plist`), file };
   });
+}
+
+/** What tells the command's file from one that somebody else wrote. */
+export const MARK = "# Written by Dawnshift's install-service.";
+
+/** The `dawnshift` command: where it is, and its text. */
+export function command(node: string, root: string, dir: string): Omit<Service, "label"> {
+  const file = `#!/bin/sh
+${MARK}
+[ -n "$DAWNSHIFT_DATA_DIR" ] || DAWNSHIFT_DATA_DIR=${quoted(dir)}
+export DAWNSHIFT_DATA_DIR
+exec ${quoted(node)} ${quoted(join(root, "src/cli/main.ts"))} "$@"
+`;
+  return { path: join(homedir(), ".local/bin/dawnshift"), file };
+}
+
+/** The copy of Dawnshift and the data folder that the services have now, if they are installed. */
+export function installed(): { root: string; dir: string } | undefined {
+  const path = join(homedir(), "Library/LaunchAgents/dawnshift.runner.plist");
+  if (!existsSync(path)) return undefined;
+  const text = readFileSync(path, "utf8");
+  const value = (key: string) => {
+    const found = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(text)?.[1];
+    if (found === undefined) throw new Error(`${path} does not say its ${key}.`);
+    return found.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  };
+  return { root: value("WorkingDirectory"), dir: value("DAWNSHIFT_DATA_DIR") };
+}
+
+const DOMAIN = `gui/${process.getuid?.()}`;
+
+/** Services belong to a login at the Mac's own screen. */
+export function checkLogin(): void {
+  if (look("launchctl", "print", DOMAIN) === undefined) {
+    throw new Error(
+      "The services need you to be logged in at this Mac's own screen, not over ssh.",
+    );
+  }
+}
+
+const isThere = (label: string) => look("launchctl", "print", `${DOMAIN}/${label}`) !== undefined;
+
+/** Takes a service away, if it is there, and waits until it is gone. */
+export async function stop(label: string): Promise<void> {
+  if (!isThere(label)) return;
+  look("launchctl", "bootout", `${DOMAIN}/${label}`);
+  for (const end = Date.now() + 60_000; isThere(label); ) {
+    if (Date.now() > end) throw new Error(`${label} does not stop.`);
+    await pause(200);
+  }
+}
+
+/** The commands that start a service. Somebody may have turned it off, and then it does not start. */
+export function startCommands({ label, path }: Pick<Service, "label" | "path">) {
+  return [
+    ["launchctl", "enable", `${DOMAIN}/${label}`],
+    ["launchctl", "bootstrap", DOMAIN, path],
+  ] as [string, ...string[]][];
+}
+
+/** Starts a service, unless it is there. */
+export function start(service: Pick<Service, "label" | "path">): void {
+  if (isThere(service.label)) return;
+  for (const words of startCommands(service)) run("/", ...words);
 }
 
 type Value = string | true | string[] | { [key: string]: Value };

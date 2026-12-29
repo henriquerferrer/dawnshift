@@ -7,20 +7,21 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { holdLock } from "../src/core/lock.ts";
 import { projectsPath } from "../src/core/project.ts";
 import { dataDir, logPath, readSettings } from "../src/core/settings.ts";
+import { updateLock, updatePath, versionsPath } from "../src/core/update.ts";
 import { isCloned, withFreshCheckout } from "../src/runner/projects/checkout.ts";
 import { readProject } from "../src/runner/projects/project.ts";
-import { services } from "./launchd.ts";
+import { checkLogin, command, installed, MARK, services, startCommands, stop } from "./launchd.ts";
+import { look, run as runIn, save, shown } from "./shell.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const [node = process.execPath, ...options] = process.argv.slice(2);
@@ -35,33 +36,9 @@ async function step(says: string, fn: () => void | Promise<void>): Promise<void>
 
 /** Shows a command, and runs it in this terminal unless this is a dry run. */
 function run(program: string, ...args: string[]): void {
-  const words = [program, ...args].map((word) =>
-    /^[\w./:=@-]+$/.test(word) ? word : quoted(word),
-  );
-  console.log(`$ ${words.join(" ")}`);
-  if (isDry) return;
-  const { status, error } = spawnSync(program, args, { cwd: ROOT, stdio: "inherit" });
-  if (error) throw error;
-  if (status !== 0) throw new Error(`${program} did not work, so nothing after it was done.`);
+  if (isDry) console.log(shown(program, ...args));
+  else runIn(ROOT, program, ...args);
 }
-
-/** Runs a command that only looks. Returns what it prints, or undefined when it fails. */
-function look(program: string, ...args: string[]): string | undefined {
-  const { status, stdout } = spawnSync(program, args, { encoding: "utf8" });
-  return status === 0 ? stdout : undefined;
-}
-
-const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
-
-/** Writes a file in one step, so that nobody reads half of it. */
-function save(path: string, text: string, mode: number): void {
-  const draft = `${path}.new`;
-  rmSync(draft, { force: true });
-  writeFileSync(draft, text, { mode });
-  renameSync(draft, path);
-}
-
-const DOMAIN = `gui/${process.getuid?.()}`;
 
 const PROGRAMS = {
   just: "run `brew install just`",
@@ -83,11 +60,7 @@ function checkPrograms(): void {
     });
     if (!isThere) throw new Error(`${program} is missing: ${fix}.`);
   }
-  if (look("launchctl", "print", DOMAIN) === undefined) {
-    throw new Error(
-      "The services need you to be logged in at this Mac's own screen, not over ssh.",
-    );
-  }
+  checkLogin();
 }
 
 /** Reads a line from the terminal, which does not show it. bash has a way to do that. */
@@ -162,26 +135,20 @@ function saveOrigin(to: string): void {
   save(path, `${JSON.stringify({ ...settings, origin: now.origin }, null, 2)}\n`, 0o600);
 }
 
-const COMMAND = join(homedir(), ".local/bin/dawnshift");
-const MARK = "# Written by Dawnshift's install-service.";
+const COMMAND = command(node, ROOT, dir);
 
 function writeCommand(): void {
-  if (existsSync(COMMAND) && !readFileSync(COMMAND, "utf8").includes(MARK)) {
-    throw new Error(`${COMMAND} is there already, and not Dawnshift's. Move it away first.`);
+  const { path, file } = COMMAND;
+  if (existsSync(path) && !readFileSync(path, "utf8").includes(MARK)) {
+    throw new Error(`${path} is there already, and not Dawnshift's. Move it away first.`);
   }
-  mkdirSync(dirname(COMMAND), { recursive: true });
-  const text = `#!/bin/sh
-${MARK}
-[ -n "$DAWNSHIFT_DATA_DIR" ] || DAWNSHIFT_DATA_DIR=${quoted(dir)}
-export DAWNSHIFT_DATA_DIR
-exec ${quoted(node)} ${quoted(join(ROOT, "src/cli/main.ts"))} "$@"
-`;
-  save(COMMAND, text, 0o755);
+  mkdirSync(dirname(path), { recursive: true });
+  save(path, file, 0o755);
 }
 
 /** Has new terminals look in the command's folder, when this one does not. */
 function putOnPath(): void {
-  const folder = dirname(COMMAND);
+  const folder = dirname(COMMAND.path);
   if ((process.env.PATH ?? "").split(delimiter).includes(folder)) return;
   const profile = join(homedir(), ".zprofile");
   const line = 'export PATH="$HOME/.local/bin:$PATH"';
@@ -189,18 +156,6 @@ function putOnPath(): void {
   if (text.split("\n").includes(line)) return;
   const before = text === "" || text.endsWith("\n") ? text : `${text}\n`;
   writeFileSync(profile, `${before}${line}\n`);
-}
-
-/** Takes a service away, if it is there, and waits until it is gone. */
-async function stop(label: string): Promise<void> {
-  const service = `${DOMAIN}/${label}`;
-  const isThere = () => look("launchctl", "print", service) !== undefined;
-  if (!isThere()) return;
-  look("launchctl", "bootout", service);
-  for (const end = Date.now() + 60_000; isThere(); ) {
-    if (Date.now() > end) throw new Error(`${label} does not stop.`);
-    await pause(200);
-  }
 }
 
 /** macOS asks the owner before a service may read these folders, or refuses it. */
@@ -212,9 +167,33 @@ function warnAboutFolder(): void {
   );
 }
 
+/**
+ * The copy that an update made and the services run from, unless it is this one. An older version
+ * could not use the database any more.
+ */
+function updatedCopy(): string | undefined {
+  const root = installed()?.root;
+  if (!root || !existsSync(root)) return undefined;
+  const isUpdate =
+    existsSync(versionsPath(dir)) && dirname(root) === realpathSync(versionsPath(dir));
+  return isUpdate && root !== ROOT ? root : undefined;
+}
+
 async function install(): Promise<void> {
   if (options.some((option) => option !== "--dry-run")) {
     throw new Error("Usage: just install-service [--dry-run]");
+  }
+  if (existsSync(updatePath(dir))) {
+    throw new Error(
+      "An update is under way or did not finish. If it did not, `just update` undoes it, so run that first.",
+    );
+  }
+  const updated = updatedCopy();
+  if (updated) {
+    console.log(`Dawnshift was updated, so this installs ${updated} again.`);
+    const script = join(updated, "scripts/install-service.sh");
+    process.exitCode = spawnSync("bash", [script, ...options], { stdio: "inherit" }).status ?? 1;
+    return;
   }
   warnAboutFolder();
   const { port } = isDry && !existsSync(dir) ? { port: 7788 } : readSettings(dir);
@@ -228,6 +207,7 @@ async function install(): Promise<void> {
     mkdirSync(dirname(logPath(dir, "app")), { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
   });
+  if (!isDry) holdLock(updateLock(dir), "An update or another install is under way.");
   await step(`keep the Claude token in ${TOKEN}, and ask for it if it is not there`, keepToken);
   run("just", "build");
   await step(`write ${projectsPath(dir)} and clone the project, if they are missing`, setUpProject);
@@ -236,7 +216,7 @@ async function install(): Promise<void> {
   await step(`save the address that Tailscale gives the app in ${join(dir, "settings.json")}`, () =>
     saveOrigin(app),
   );
-  await step(`write the command ${COMMAND}, in a folder on the PATH`, () => {
+  await step(`write the command ${COMMAND.path}, in a folder on the PATH`, () => {
     writeCommand();
     putOnPath();
   });
@@ -249,11 +229,9 @@ async function install(): Promise<void> {
     });
     if (isDry) console.log(file);
   }
-  for (const { label, path } of both) {
-    await step(`stop ${label}, if it is there`, () => stop(label));
-    // Somebody may have turned it off, and then it does not start.
-    run("launchctl", "enable", `${DOMAIN}/${label}`);
-    run("launchctl", "bootstrap", DOMAIN, path);
+  for (const service of both) {
+    await step(`stop ${service.label}, if it is there`, () => stop(service.label));
+    for (const words of startCommands(service)) run(...words);
   }
   if (isDry) return;
   console.log(

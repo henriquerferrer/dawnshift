@@ -4,15 +4,7 @@
 # This part gets as far as Node needs; install-service.ts does the rest.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-
-fail() {
-  echo "$1" >&2
-  exit 1
-}
-
-node="$(command -v node)" || fail 'Node is missing: run `brew install node@24`.'
-version="$("$node" --version)"
-[[ "$version" == v24.* ]] || fail "Dawnshift needs Node 24, and $node is $version."
+source scripts/find-node.sh
 
 echo '$ pnpm install --frozen-lockfile'
 if [[ " $* " != *" --dry-run "* ]]; then
