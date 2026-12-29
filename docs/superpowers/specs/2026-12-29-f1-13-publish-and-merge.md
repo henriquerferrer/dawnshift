@@ -32,7 +32,7 @@ When the file differs from the run's copy only by `status: done` and the pull re
 run's own merge may just not show there yet. The stage then looks up to 30 times more, without asking the
 driver, before the run is `stuck`. `publish` leaves that to `checks`.
 
-The driver keeps to the first commit that it sees for a pull request. Before a tick, the commit that was
+On its first look at a pull request, the driver takes whatever commit it sees. Before a tick, the commit that was
 looked at is put into the driver's notes when they name none, so that it does not take one that somebody
 pushed in between.
 
