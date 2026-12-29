@@ -20,7 +20,15 @@ import { dataDir, logPath, readSettings } from "../src/core/settings.ts";
 import { updateLock, updatePath, versionsPath } from "../src/core/update.ts";
 import { isCloned, withFreshCheckout } from "../src/runner/projects/checkout.ts";
 import { readProject } from "../src/runner/projects/project.ts";
-import { checkLogin, command, installed, MARK, services, startCommands, stop } from "./launchd.ts";
+import {
+  checkLogin,
+  command,
+  installed,
+  refuseOtherCommand,
+  services,
+  startCommands,
+  stop,
+} from "./launchd.ts";
 import { look, run as runIn, save, shown } from "./shell.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -139,9 +147,7 @@ const COMMAND = command(node, ROOT, dir);
 
 function writeCommand(): void {
   const { path, file } = COMMAND;
-  if (existsSync(path) && !readFileSync(path, "utf8").includes(MARK)) {
-    throw new Error(`${path} is there already, and not Dawnshift's. Move it away first.`);
-  }
+  refuseOtherCommand(path);
   mkdirSync(dirname(path), { recursive: true });
   save(path, file, 0o755);
 }

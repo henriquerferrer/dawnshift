@@ -9,9 +9,11 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -20,7 +22,8 @@ import { askApp } from "../src/cli/health.ts";
 import { saveSubscription, subscriptions } from "../src/core/alerts.ts";
 import { readAnswer, sendCommand, withdrawCommand } from "../src/core/commands.ts";
 import { MIGRATIONS } from "../src/core/db/migrations/index.ts";
-import { type Db, type Migration, openDb, schemaVersion, write } from "../src/core/db/open.ts";
+import { type Db, schemaVersion, write } from "../src/core/db/open.ts";
+import { copyDatabase } from "../src/core/db/undo.ts";
 import { createPairingCode, pairDevice, pairedDevice } from "../src/core/devices.ts";
 import { undoAnswer } from "../src/core/questions.ts";
 import { type Run, readRun } from "../src/core/runs.ts";
@@ -98,6 +101,7 @@ afterAll(() => {
 });
 
 const update = () => mac.run(copy, "bash", "scripts/update.sh");
+const command = () => join(mac.home, ".local/bin/dawnshift");
 
 /** Reads the database, whatever version it is of. */
 function read(sql: string): unknown {
@@ -118,6 +122,9 @@ async function versions(): Promise<unknown[]> {
 const bothRun = (version: string) =>
   expect.poll(versions, { timeout: PATIENCE }).toEqual([version, version]);
 
+/** A program that ends at once. */
+const BROKEN = "throw new Error('this version does not start');\n";
+
 /** A table that some of the releases below add to the database. */
 const LATER = "CREATE TABLE later (n INTEGER) STRICT";
 const addsATable = () =>
@@ -127,11 +134,10 @@ const addsATable = () =>
     `  alerts,\n  (db) => db.exec("${LATER}"),\n]`,
   );
 
-/** Opens the database as the version does that has it now. */
+/** Opens the database as it is. Unlike `openDb`, it never changes the tables, also not during an undo. */
 async function withDb<T>(fn: (db: Db) => T | Promise<T>): Promise<T> {
-  const all = [...MIGRATIONS, (db: Db) => db.exec(LATER)] as Migration[];
-  const migrations = all.slice(0, read("PRAGMA user_version") as number);
-  const db = openDb(databasePath(mac.dataDir), "normal", migrations);
+  const db = new Database(databasePath(mac.dataDir), { fileMustExist: true, timeout: 10_000 });
+  db.pragma("query_only = ON");
   try {
     return await fn(db);
   } finally {
@@ -144,7 +150,7 @@ function installed() {
   const agents = ["app", "runner"].map((name) =>
     join(mac.home, `Library/LaunchAgents/dawnshift.${name}.plist`),
   );
-  const files = [...agents, join(mac.home, ".local/bin/dawnshift")];
+  const files = [...agents, command()];
   return {
     services: mac.services,
     files: files.map((path) => readFileSync(path, "utf8")),
@@ -163,6 +169,48 @@ async function stageAfter(before: number): Promise<number> {
   await expect.poll(() => now() !== before && now(), { timeout: PATIENCE }).toBeGreaterThan(0);
   return now();
 }
+
+/** Runs an update that has to end without having done anything. Returns what it says. */
+async function refusedUpdate(): Promise<string> {
+  const [before, calls] = [installed(), mac.calls.length];
+  const { output, status } = await update();
+  expect(status, output).toBe(1);
+  expect(mac.calls.slice(calls).filter((call) => !/^launchctl print /.test(call))).toEqual([]);
+  expect(installed()).toEqual(before);
+  expect(onTrial()).toBe(false);
+  return output;
+}
+
+test("an update that could not be undone, because the copy that runs was changed, is refused", async () => {
+  await bothRun(good);
+  const runner = text("test/scripted-run.worker.ts");
+  const migrations = text("src/core/db/migrations/index.ts");
+  const pulled = release({ "test/scripted-run.worker.ts": BROKEN, ...addsATable() });
+  gitIn(copy, "pull", "--quiet");
+  const output = await refusedUpdate();
+  const [old, now] = [good, pulled].map((version) => version.replace(/.*\+/, ""));
+  expect(output).toContain(`git checkout ${old}`);
+  expect(output).toContain(now);
+  expect(output).toContain("just install-service");
+  expect(await versions()).toEqual([good, good]);
+
+  // Nor when neither program is there to say what it is.
+  for (const name of ["app", "runner"]) {
+    await mac.run("/", "launchctl", "bootout", `${domain}/dawnshift.${name}`);
+  }
+  expect(await refusedUpdate()).toContain("just install-service");
+
+  gitIn(copy, "checkout", "--quiet", old as string);
+  for (const name of ["app", "runner"]) {
+    const plist = join(mac.home, `Library/LaunchAgents/dawnshift.${name}.plist`);
+    await mac.run("/", "launchctl", "bootstrap", domain, plist);
+  }
+  await bothRun(good);
+  release({
+    "test/scripted-run.worker.ts": runner,
+    "src/core/db/migrations/index.ts": migrations,
+  });
+}, 120_000);
 
 test("an update during a run lets it carry on, in a container from the new image", async () => {
   await bothRun(good);
@@ -212,7 +260,7 @@ test("the services and the command are those of the new version, also after anot
   expect(nodes).toEqual([join(mac.root, "bin/node"), join(mac.root, "bin/node")]);
   expect(new Set(folders).size).toBe(1);
   expect(folders[0]).not.toBe(copy);
-  expect(readFileSync(join(mac.home, ".local/bin/dawnshift"), "utf8")).toContain(folders[0]);
+  expect(readFileSync(command(), "utf8")).toContain(folders[0]);
   const { output, status } = await mac.run(copy, "bash", "scripts/install-service.sh");
   expect(status, output).toBe(0);
   expect(installed().folders).toEqual(folders);
@@ -241,6 +289,15 @@ test("a failed build changes nothing that is running", async () => {
   release({ "vite.config.ts": config });
 }, 60_000);
 
+test("a file of the owner in the place of the command is left alone", async () => {
+  const ours = readFileSync(command(), "utf8");
+  writeFileSync(command(), "#!/bin/sh\necho mine\n");
+  release({ "README.md": "A newer version.\n" });
+  expect(await refusedUpdate()).toContain(command());
+  expect(readFileSync(command(), "utf8")).toContain("mine");
+  writeFileSync(command(), ours);
+}, 60_000);
+
 /** Has the run wait for an answer, with the runner stopped. `sendAt` is when its answer is sent. */
 async function waitForAnswer(sendAt: number): Promise<void> {
   await mac.run("/", "launchctl", "bootout", `${domain}/dawnshift.runner`);
@@ -263,19 +320,28 @@ const work = () =>
     ),
   );
 
-/** A program that ends at once. */
-const BROKEN = "throw new Error('this version does not start');\n";
 let app: string;
 
 test("an update whose app does not start is undone, and did no work", async () => {
   await waitForAnswer(1);
-  const command = await withDb((db) => sendCommand(db, "refresh"));
+  const refresh = await withDb((db) => sendCommand(db, "refresh"));
+  // On a busy machine the update takes longer than the minute after which a command has expired.
+  await withDb((db) =>
+    write(db, () =>
+      db.prepare("UPDATE commands SET sent_at = ? WHERE id = ?").run(Date.now() + 600_000, refresh),
+    ),
+  );
   const [before, stage, { files }] = [await work(), number("stage.pid"), installed()];
 
   app = text("scripts/start-app.ts");
   const bad = release({ "scripts/start-app.ts": BROKEN, ...addsATable() });
   const updating = update();
   await expect.poll(async () => (await versions())[1], { timeout: 60_000 }).toBe(bad);
+  // One after another, also while the version before is put back.
+  let isOver = false;
+  const typed = (async () => {
+    while (!isOver) await mac.run("/", command(), "devices");
+  })();
   let looks = 0;
   while (onTrial() && read("PRAGMA user_version") === MIGRATIONS.length + 1) {
     const now = await work();
@@ -287,15 +353,18 @@ test("an update whose app does not start is undone, and did no work", async () =
   }
   expect(looks).toBeGreaterThan(10);
   const { output, status } = await updating;
+  isOver = true;
+  await typed;
   expect(status).toBe(1);
   expect(output).toMatch(/the app .*undone/i);
+  expect(output).toContain(`The app is ${good} again, and the runner ${good}.`);
   expect(installed().files).toEqual(files);
   await bothRun(good);
   expect(read("PRAGMA user_version")).toBe(MIGRATIONS.length);
 
   // And the version before does it.
   await withDb((db) =>
-    expect.poll(() => readAnswer(db, command), { timeout: PATIENCE }).toMatchObject({ ok: true }),
+    expect.poll(() => readAnswer(db, refresh), { timeout: PATIENCE }).toMatchObject({ ok: true }),
   );
   await stageAfter(stage);
   expect(await withDb((db) => readRun(db, 1)?.run.status)).toBe("running");
@@ -330,8 +399,7 @@ test("an update whose runner does not start is undone, and what the owner took b
     expect(withdrawCommand(db, start)).toBe(true);
     return sendCommand(db, "stop", { id: 1 });
   });
-  const dawnshift = join(mac.home, ".local/bin/dawnshift");
-  expect(await mac.run("/", dawnshift, "devices", "remove", "2")).toEqual({
+  expect(await mac.run("/", command(), "devices", "remove", "2")).toEqual({
     output: "Removed 2.\n",
     status: 0,
   });
@@ -380,12 +448,66 @@ test("an update that was killed half way is undone by the next one", async () =>
   expect(onTrial()).toBe(false);
 }, 180_000);
 
+/** Leaves things as an update that was cut off does. `root` is the version that can undo it. */
+async function cutOff(root: string): Promise<void> {
+  const paths = ["app", "runner"].map((name) =>
+    join(mac.home, `Library/LaunchAgents/dawnshift.${name}.plist`),
+  );
+  const files = [...paths, command()].map((path) => ({
+    path,
+    file: readFileSync(path, "utf8"),
+    mode: statSync(path).mode & 0o777,
+  }));
+  await copyDatabase(databasePath(mac.dataDir), inData("before-update.db"));
+  writeFileSync(updatePath(mac.dataDir), JSON.stringify({ root, files }));
+}
+
+test("the copy of the database is kept while the version before does not answer", async () => {
+  await cutOff(installed().folders[0] as string);
+  await mac.run("/", "launchctl", "bootout", `${domain}/dawnshift.app`);
+  // Something else has its port.
+  const { port } = readSettings(mac.dataDir);
+  const other = createServer((_, response) => response.end("hello")).listen(port, "127.0.0.1");
+  await once(other, "listening");
+  try {
+    const { output, status } = await update();
+    expect(status).toBe(1);
+    expect(output).toContain("does not answer either");
+    expect(output).toContain(inData("before-update.db"));
+    expect(existsSync(inData("before-update.db"))).toBe(true);
+  } finally {
+    other.close();
+  }
+  await mac.run("/", "launchctl", "kickstart", "-k", `${domain}/dawnshift.app`);
+  await bothRun(good);
+}, 120_000);
+
+test("an update that nothing can undo any more says how to go on, and that works", async () => {
+  await cutOff("/gone");
+  const gone = await update();
+  expect(gone.status).toBe(1);
+  expect(gone.output).toContain("/gone");
+  writeFileSync(updatePath(mac.dataDir), "");
+  const unreadable = await update();
+  expect(unreadable.status).toBe(1);
+  for (const { output } of [gone, unreadable]) {
+    expect(output).toContain(`rm '${updatePath(mac.dataDir)}'`);
+    expect(output).toContain("just install-service");
+  }
+
+  rmSync(updatePath(mac.dataDir));
+  const { output, status } = await mac.run(copy, "bash", "scripts/install-service.sh");
+  expect(status, output).toBe(0);
+  await bothRun(good);
+}, 120_000);
+
 test("the next good version is installed over one that came from an update", async () => {
   const next = release({ "scripts/start-app.ts": app });
   const { output, status } = await update();
   expect(status, output).toBe(0);
   expect(await versions()).toEqual([next, next]);
   expect(read("PRAGMA user_version")).toBe(MIGRATIONS.length + 1);
+  expect(existsSync(inData("before-update.db"))).toBe(false);
   // The one that runs, and the one before it.
   const kept = [next, good].map((version) => version.replace(/.*\+/, "")).sort();
   expect(readdirSync(inData("versions")).sort()).toEqual(kept);

@@ -18,12 +18,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import { askApp } from "../src/cli/health.ts";
+import { MIGRATIONS } from "../src/core/db/migrations/index.ts";
+import { type Db, schemaVersion } from "../src/core/db/open.ts";
 import { copyDatabase, putBack, removeDatabase } from "../src/core/db/undo.ts";
 import { holdLock } from "../src/core/lock.ts";
 import { databasePath, dataDir, logPath, readSettings } from "../src/core/settings.ts";
 import { updateLock, updatePath, versionsPath } from "../src/core/update.ts";
-import { checkLogin, command, installed, services, start, stop } from "./launchd.ts";
-import { run, save } from "./shell.ts";
+import { version } from "../src/runner/version.ts";
+import {
+  checkLogin,
+  command,
+  installed,
+  refuseOtherCommand,
+  services,
+  start,
+  stop,
+} from "./launchd.ts";
+import { quoted, run, save } from "./shell.ts";
 
 /** How long both programs have to show that they work, in milliseconds. */
 const PATIENCE = 60_000;
@@ -42,7 +53,22 @@ const Before = z.object({
 });
 type Before = z.infer<typeof Before>;
 
-const before = (dir: string) => Before.parse(JSON.parse(readFileSync(updatePath(dir), "utf8")));
+/** Reads that. Throws with the way out when the version that could undo the update is not there. */
+function before(dir: string): Before {
+  const path = updatePath(dir);
+  let why = `${path} cannot be read`;
+  try {
+    const found = Before.parse(JSON.parse(readFileSync(path, "utf8")));
+    if (existsSync(found.root)) return found;
+    why = `${found.root}, the version before it, is gone. If you moved that folder, put it back and run this again`;
+  } catch {
+    // It says nothing that helps.
+  }
+  throw new Error(
+    `An earlier update did not finish, and cannot be undone: ${why}.\nTo go on without the way back, run \`rm ${quoted(path)}\` and then \`just install-service\`.`,
+  );
+}
+
 const databaseCopy = (dir: string) => join(dir, "before-update.db");
 
 type Versions = { app: string | undefined; runner: string | undefined };
@@ -55,20 +81,45 @@ async function versions(dir: string, since = Date.now() - RECENT): Promise<Versi
 
 function heartbeat(path: string, since: number): string | undefined {
   try {
-    // Not with `openDb`, which refuses the database of a newer version.
-    const db = new Database(path, { fileMustExist: true });
-    try {
-      return db
+    return look(path, (db) =>
+      db
         .prepare<[number], string>("SELECT version FROM runner_status WHERE beat_at >= ?")
         .pluck()
-        .get(since);
-    } finally {
-      db.close();
-    }
+        .get(since),
+    );
   } catch {
     // Such as while both programs start and one of them changes the tables.
     return undefined;
   }
+}
+
+/** Reads the database as it is. `openDb` refuses that of a newer version, and changes an older one. */
+function look<T>(path: string, fn: (db: Db) => T): T {
+  const db = new Database(path, { fileMustExist: true });
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Throws when an update could not be undone: this copy of Dawnshift is what an undo starts again, so
+ * it has to be what runs now. A `git pull` in it makes it another version, beside the old build.
+ */
+async function checkWayBack(dir: string): Promise<void> {
+  const here = version();
+  const now = await versions(dir);
+  const other = [now.app, now.runner].find((one) => one !== undefined && one !== here);
+  const isOlder = look(databasePath(dir), schemaVersion) < MIGRATIONS.length;
+  if (!other && !isOlder) return;
+  const commit = /\+([0-9a-f]+)$/.exec(other ?? "")?.[1];
+  const back = commit
+    ? `, or go back with \`git checkout ${commit} && pnpm install --frozen-lockfile\` there and run this again`
+    : "";
+  throw new Error(
+    `${ROOT} was changed: it is ${here} now, and what the services started from it is ${other ?? "older"}. So a bad update could not be undone.\nRun \`just install-service\` there to install what it is now${back}.`,
+  );
 }
 
 /** Runs git and returns what it prints. What it complains about is shown. */
@@ -141,6 +192,10 @@ async function update(dir: string): Promise<void> {
   };
   if (isNewest(app) && isNewest(runner)) return console.log(`Dawnshift is up to date: ${app}.`);
 
+  await checkWayBack(dir);
+  const { path } = command(node, ROOT, dir);
+  refuseOtherCommand(path);
+
   mkdirSync(versionsPath(dir), { recursive: true, mode: 0o700 });
   const folder = join(realpathSync(versionsPath(dir)), newest.slice(0, 12));
   if (folder === ROOT) {
@@ -152,6 +207,9 @@ async function update(dir: string): Promise<void> {
   try {
     console.log(`Building the newest version in ${folder}. Dawnshift goes on meanwhile.`);
     next = await prepare(dir, repository, folder);
+    // That took minutes.
+    await checkWayBack(dir);
+    refuseOtherCommand(path);
   } catch (error) {
     tidy(dir);
     throw new Error(`${(error as Error).message}\nSo nothing that runs was changed.`);
@@ -170,6 +228,7 @@ async function update(dir: string): Promise<void> {
     save(updatePath(dir), JSON.stringify({ root: ROOT, files } satisfies Before), 0o600);
   } catch (error) {
     startAgain(dir);
+    removeCopy(dir);
     tidy(dir);
     throw new Error(`${(error as Error).message}\nBoth programs are started again as they were.`);
   }
@@ -190,6 +249,7 @@ async function update(dir: string): Promise<void> {
       `${why} The update is undone. What both programs said is in ${logPath(dir, "app")} and ${logPath(dir, "runner")}.`,
     );
   }
+  removeCopy(dir);
   tidy(dir, folder);
   console.log(`Dawnshift is updated to ${next.version}.`);
 }
@@ -217,8 +277,9 @@ async function undo(dir: string): Promise<void> {
   try {
     const { files } = before(dir);
     await stopBoth(dir);
-    putBack(databasePath(dir), databaseCopy(dir));
+    // Before the database, so that the command leads to the version that can use it.
     for (const { path, file, mode } of files) save(path, file, mode);
+    putBack(databasePath(dir), databaseCopy(dir));
     // Not before the new runner is gone, which would begin to work.
     rmSync(updatePath(dir));
   } catch (error) {
@@ -231,25 +292,37 @@ async function undo(dir: string): Promise<void> {
   tidy(dir);
   for (;;) {
     const { app, runner } = await versions(dir, since);
-    if (app && runner) return console.log(`The app is ${app} again, and the runner ${runner}.`);
+    if (app && runner) {
+      removeCopy(dir);
+      return console.log(`The app is ${app} again, and the runner ${runner}.`);
+    }
     if (Date.now() > since + PATIENCE) {
-      return console.error("The version before does not answer either. Run `dawnshift doctor`.");
+      return console.error(
+        `The version before does not answer either. Run \`dawnshift doctor\`. The database from before the update is also in ${databaseCopy(dir)}.`,
+      );
     }
     await pause(500);
   }
 }
 
-/** Removes what is of no use any more. Keeps this version, and the one in `folder`. */
+/** Removes the versions that are of no use any more. Keeps this one, and the one in `folder`. */
 function tidy(dir: string, folder?: string): void {
-  try {
-    removeDatabase(databaseCopy(dir));
+  attempt(() => {
     const versions = realpathSync(versionsPath(dir));
     for (const name of readdirSync(versions)) {
       const path = join(versions, name);
       if (path !== ROOT && path !== folder) rmSync(path, { recursive: true, force: true });
     }
+  });
+}
+
+const removeCopy = (dir: string) => attempt(() => removeDatabase(databaseCopy(dir)));
+
+/** Both programs run without what `remove` does. */
+function attempt(remove: () => void): void {
+  try {
+    remove();
   } catch (error) {
-    // Both programs run without it.
     console.error(`Something old is still there: ${(error as Error).message}`);
   }
 }

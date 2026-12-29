@@ -52,7 +52,7 @@ export function services(node: string, root: string, dir: string): Service[] {
 }
 
 /** What tells the command's file from one that somebody else wrote. */
-export const MARK = "# Written by Dawnshift's install-service.";
+const MARK = "# Written by Dawnshift's install-service.";
 
 /** The `dawnshift` command: where it is, and its text. */
 export function command(node: string, root: string, dir: string): Omit<Service, "label"> {
@@ -63,6 +63,13 @@ export DAWNSHIFT_DATA_DIR
 exec ${quoted(node)} ${quoted(join(root, "src/cli/main.ts"))} "$@"
 `;
   return { path: join(homedir(), ".local/bin/dawnshift"), file };
+}
+
+/** Throws when the owner has another file where the command `path` belongs. */
+export function refuseOtherCommand(path: string): void {
+  if (existsSync(path) && !readFileSync(path, "utf8").includes(MARK)) {
+    throw new Error(`${path} is there already, and not Dawnshift's. Move it away first.`);
+  }
 }
 
 /** The copy of Dawnshift and the data folder that the services have now, if they are installed. */
