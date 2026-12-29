@@ -2,13 +2,14 @@
 // logged-in user, and the `dawnshift` command. An update calls `services` and `command` of the version
 // that it installs, so their names, what they take and
 // the paths that they return have to stay.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { logPath } from "../src/core/settings.ts";
 import { PROGRAM_PATH } from "../src/runner/projects/checkout.ts";
-import { look, quoted, run } from "./shell.ts";
+import { look, quoted, shown } from "./shell.ts";
 
 export type Service = {
   label: string;
@@ -88,12 +89,29 @@ export function checkLogin(): void {
   }
 }
 
-const isThere = (label: string) => look("launchctl", "print", `${DOMAIN}/${label}`) !== undefined;
+/** What launchctl ends with when there is no such service. */
+const NOT_THERE = 113;
+
+/** Runs launchctl out of reach of a Ctrl-C in this terminal, which is not to stop it half way. */
+function launchctl(...args: string[]): { status: number | null; said: string } {
+  const how = { encoding: "utf8", detached: true } as const;
+  const { status, stdout, stderr, error } = spawnSync("launchctl", args, how);
+  if (error) throw error;
+  return { status, said: `${stdout}${stderr}`.trim() };
+}
+
+function isThere(label: string): boolean {
+  const { status, said } = launchctl("print", `${DOMAIN}/${label}`);
+  if (status !== 0 && status !== NOT_THERE) {
+    throw new Error(`launchctl does not say whether ${label} is there: ${said}`);
+  }
+  return status === 0;
+}
 
 /** Takes a service away, if it is there, and waits until it is gone. */
 export async function stop(label: string): Promise<void> {
   if (!isThere(label)) return;
-  look("launchctl", "bootout", `${DOMAIN}/${label}`);
+  launchctl("bootout", `${DOMAIN}/${label}`);
   for (const end = Date.now() + 60_000; isThere(label); ) {
     if (Date.now() > end) throw new Error(`${label} does not stop.`);
     await pause(200);
@@ -111,7 +129,11 @@ export function startCommands({ label, path }: Pick<Service, "label" | "path">) 
 /** Starts a service, unless it is there. */
 export function start(service: Pick<Service, "label" | "path">): void {
   if (isThere(service.label)) return;
-  for (const words of startCommands(service)) run("/", ...words);
+  for (const [program, ...args] of startCommands(service)) {
+    console.log(shown(program, ...args));
+    const { status, said } = launchctl(...args);
+    if (status !== 0) throw new Error(`launchctl did not work: ${said}`);
+  }
 }
 
 type Value = string | true | string[] | { [key: string]: Value };

@@ -9,7 +9,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { saveSubscription, subscriptions } from "../core/alerts.ts";
 import { answerCommand, claimCommand } from "../core/commands.ts";
 import type { CommandAnswer, Diagnosis } from "../core/contract.ts";
-import { type Db, openDb, write } from "../core/db/open.ts";
+import { MIGRATIONS } from "../core/db/migrations/index.ts";
+import { type Db, openDb, schemaVersion, write } from "../core/db/open.ts";
 import { listDevices, pairDevice } from "../core/devices.ts";
 import { beat } from "../core/runner-status.ts";
 import { databasePath, logPath, type Settings } from "../core/settings.ts";
@@ -325,3 +326,18 @@ test("doctor says that the runner is on hold after an update that did not finish
   expect(claimCommand(db)).toBeUndefined();
   db.close();
 }, 60_000);
+
+test.each(["devices", "devices remove 1", "pair", "test-alert", "doctor"])(
+  "%s leaves the tables of an older version as they are",
+  (line) => {
+    // While an update is undone, a command of the new version may still be starting.
+    const older = MIGRATIONS.slice(0, -1);
+    const db = openDb(databasePath(dir), "normal", older);
+    const { stderr, status } = dawnshift(...line.split(" "));
+    expect(schemaVersion(db)).toBe(older.length);
+    db.close();
+    expect(stderr).toContain("older version");
+    expect(stderr).not.toContain("    at ");
+    expect(status).toBe(1);
+  },
+);
