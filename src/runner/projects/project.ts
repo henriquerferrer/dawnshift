@@ -20,6 +20,8 @@ const Project = ProjectName.extend({
       if (message) context.addIssue({ code: "custom", message });
     }),
   ),
+  /** The programs that the project's agents need in their image. `dawnshift doctor` looks for them. */
+  tools: z.array(z.string().regex(/^[\w.+-]+$/)).optional(),
 });
 export type Project = z.infer<typeof Project>;
 

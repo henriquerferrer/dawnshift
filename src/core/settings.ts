@@ -37,6 +37,11 @@ export function databasePath(dir: string): string {
   return join(dir, "dawnshift.db");
 }
 
+/** What each of the two programs prints when it runs as a service. */
+export function logPath(dir: string, program: "app" | "runner"): string {
+  return join(dir, "logs", `${program}.log`);
+}
+
 export function readSettings(dir: string): Settings {
   const path = join(dir, "settings.json");
   let text: string;

@@ -84,6 +84,8 @@ export type GitHub = {
   refuses?: string;
   /** How long each answer takes, in milliseconds. */
   slow: number;
+  /** Dawnshift's account may only look at the project. */
+  readOnly?: true;
 };
 
 let lastId = 100;

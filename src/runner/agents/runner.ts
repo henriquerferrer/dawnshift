@@ -346,6 +346,15 @@ function limitIn(message: SDKMessage): SDKRateLimitInfo | undefined {
   return message.type === "rate_limit_event" ? message.rate_limit_info : undefined;
 }
 
+/**
+ * Whether Claude Code says that the plan is used up, such as "You've hit your session limit". Servers
+ * that are busy give the same status, 429, and are worth another try soon.
+ */
+export function isUsageLimit(text: string): boolean {
+  const lines = text.split("\n");
+  return USAGE_LIMIT_ERROR_PREFIXES.some((start) => lines.some((line) => line.startsWith(start)));
+}
+
 function endingOf<T>(
   result: SDKResultMessage,
   limit: SDKRateLimitInfo | undefined,
@@ -356,10 +365,7 @@ function endingOf<T>(
   const failed = (reason: string): Ending<T> => ({ kind: "failed", reason: reason.slice(0, 2000) });
   if (result.is_error) {
     if (/^No conversation found with session ID/m.test(text)) return { kind: "gone" };
-    // Such as "You've hit your session limit". Servers that are busy give the same status, 429, and
-    // are worth another try soon.
-    const lines = text.split("\n");
-    if (USAGE_LIMIT_ERROR_PREFIXES.some((start) => lines.some((line) => line.startsWith(start)))) {
+    if (isUsageLimit(text)) {
       const seconds = limit?.status === "rejected" ? limit.resetsAt : undefined;
       return { kind: "usage_limit", resumeAt: seconds ? seconds * 1000 : null };
     }

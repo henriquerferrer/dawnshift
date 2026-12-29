@@ -91,6 +91,17 @@ export type StartRun = z.infer<typeof StartRun>;
 export const RunId = z.object({ id: z.int() });
 export type RunId = z.infer<typeof RunId>;
 
+/** What one check of the command `doctor` found. */
+export const Diagnosis = z.object({
+  name: z.string(),
+  /** `skipped`: not looked at, because of an earlier failure. `note`: worth knowing, and no failure. */
+  state: z.enum(["ok", "failed", "skipped", "note"]),
+  says: z.string(),
+  /** How to fix a failure, in one line. */
+  fix: z.string().nullable(),
+});
+export type Diagnosis = z.infer<typeof Diagnosis>;
+
 /** What an agent asks the owner. */
 export const Question = z.object({
   text: z.string(),

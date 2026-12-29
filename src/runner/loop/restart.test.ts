@@ -2,7 +2,7 @@
 import { type ChildProcess, fork, spawn } from "node:child_process";
 import { createECDH } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -17,7 +17,7 @@ import { readWaiting } from "../../core/questions.ts";
 import { type Run, readRun } from "../../core/runs.ts";
 import { databasePath } from "../../core/settings.ts";
 import { Worker } from "../../core/two-processes.ts";
-import { buildImage } from "../container/docker.ts";
+import { buildImage, docker } from "../container/docker.ts";
 import { Fixture, item } from "../projects/fixture.ts";
 import type { Request } from "../questions.worker.ts";
 import { createWorkspace } from "../workspace/folders.ts";
@@ -356,6 +356,36 @@ test("Dawnshift's own runner takes the commands, and begins to build in a contai
   expect(status()).toBe("stopped");
   expect(await command("stop", { id: "1" })).toMatchObject({ ok: false });
   // Goes last, after the run's containers.
+  await expect.poll(() => existsSync(workspace), { timeout: PATIENCE }).toBe(false);
+}, 900_000);
+
+test("a run that is open when the Mac starts waits for Docker, and is not stuck", async () => {
+  await buildImage();
+  writeFileSync(join(fixture.dir, "claude-token"), "made-up");
+  launch();
+  await command("start", start("F1.1"));
+  await triedAre("build");
+  await kill();
+
+  const socket = join(fixture.root, "docker.sock");
+  runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: fixture.dir, DOCKER_HOST: `unix://${socket}` },
+    stdio: "ignore",
+  });
+  const texts = () => readRun(db, 1)?.events.map(({ text }) => text);
+  await expect.poll(texts, { timeout: PATIENCE }).toHaveLength(2);
+  expect(texts()).toEqual(["Started", "Docker is not ready yet, so this waits for it"]);
+  expect(status()).toBe("running");
+
+  // Docker is ready now.
+  const endpoint = "{{.Endpoints.docker.Host}}";
+  const real = process.env.DOCKER_HOST || (await docker("context", "inspect", "-f", endpoint));
+  symlinkSync(real.replace("unix://", ""), socket);
+  await expect
+    .poll(() => texts()?.at(-1), { timeout: 4 * PATIENCE })
+    .toBe("A builder starts on the feature");
+  const workspace = readRun(db, 1)?.run.workspace ?? "";
+  expect(await command("stop", { id: 1 })).toEqual({ ok: true, result: null });
   await expect.poll(() => existsSync(workspace), { timeout: PATIENCE }).toBe(false);
 }, 900_000);
 

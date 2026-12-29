@@ -1,0 +1,9 @@
+{
+  "id": "caduceus",
+  "name": "Caduceus",
+  "repo": "https://github.com/henriquerferrer/caduceus.git",
+  "defaultBranch": "main",
+  "checkout": "checkouts/caduceus",
+  "allowedHosts": ["proxy.golang.org", "storage.googleapis.com", "registry.npmjs.org"],
+  "tools": ["git", "just", "go", "gcc"]
+}

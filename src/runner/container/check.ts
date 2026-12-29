@@ -3,7 +3,7 @@ import { networkInterfaces } from "node:os";
 import { readSettings } from "../../core/settings.ts";
 import { Stuck } from "../loop/machine.ts";
 import { readProject } from "../projects/project.ts";
-import type { Owner } from "../workspace/folders.ts";
+import { type Owner, removeTrial } from "../workspace/folders.ts";
 import {
   agentArgs,
   agentEnv,
@@ -39,7 +39,11 @@ export async function checkContainer(
     const args = ["node", "/opt/dawnshift/probe.ts", script] as [string, ...string[]];
     const start = change(agentArgs(dir, run, role, { folder, args }));
     await openGate(dir, run);
-    const problems = JSON.parse(await said(start)) as string[];
+    const { status, out, complaint } = await runAgent(start, TIME_LIMIT);
+    if (status !== 0) {
+      throw new Error(`the check did not run: ${complaint || `ended with ${status}`}`);
+    }
+    const problems = JSON.parse(out) as string[];
     if (problems.length > 0) throw new Error(problems.join("; "));
   } catch (error) {
     const reason = (error as Error).message;
@@ -82,8 +86,11 @@ function expected(dir: string, role: Role, folder: string): Expected {
   };
 }
 
-/** Runs a container and returns what it prints. */
-function said(args: string[]): Promise<string> {
+/** Runs a container without any input, and returns what it prints and the end of its complaints. */
+export function runAgent(
+  args: string[],
+  timeLimit: number,
+): Promise<{ status: number | null; out: string; complaint: string }> {
   return new Promise((done, fail) => {
     const child = startAgent(args);
     child.stdin?.end();
@@ -98,34 +105,40 @@ function said(args: string[]): Promise<string> {
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       fail(new Error("the check took too long"));
-    }, TIME_LIMIT);
+    }, timeLimit);
     child.on("error", (error) => {
       clearTimeout(timer);
       fail(error);
     });
     child.on("close", (status) => {
       clearTimeout(timer);
-      if (status === 0) done(out);
-      else fail(new Error(`the check did not run: ${complaint.trim() || `ended with ${status}`}`));
+      done({ status, out, complaint: complaint.trim() });
     });
   });
 }
 
-let lastStart: Promise<unknown> = Promise.resolve();
+let lastTrial: Promise<unknown> = Promise.resolve();
 
 /**
- * The check for a run that is about to start, and so has no number yet: it uses the folder of a
- * run 0, which no real run has. One at a time, because they share it.
+ * Runs `fn` with a run 0, which no real run has, and then removes its containers and folders. One at
+ * a time, because they share it.
  */
-export function checkBeforeStart(dir: string): Promise<void> {
-  const check = lastStart.then(async () => {
+export function withTrial<T>(dir: string, fn: (run: Owner) => Promise<T>): Promise<T> {
+  const complain = (error: Error) => console.error(error.message);
+  const trial = lastTrial.then(async () => {
     const run: Owner = { id: 0, project_id: readProject(dir).id, started_at: 0 };
     try {
-      await checkContainer(dir, run, "builder");
+      return await fn(run);
     } finally {
-      await closeGate(dir, run).catch((error: Error) => console.error(error.message));
+      await closeGate(dir, run).catch(complain);
+      await removeTrial(dir, run).catch(complain);
     }
   });
-  lastStart = check.catch(() => {});
-  return check;
+  lastTrial = trial.catch(() => {});
+  return trial;
+}
+
+/** The check for a run that is about to start, and so has no number yet. */
+export function checkBeforeStart(dir: string): Promise<void> {
+  return withTrial(dir, (run) => checkContainer(dir, run, "builder"));
 }

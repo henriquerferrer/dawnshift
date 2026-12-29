@@ -1,19 +1,16 @@
 // The `dawnshift` command, for the owner at the computer that Dawnshift runs on.
-import { setTimeout as pause } from "node:timers/promises";
 import { z } from "zod";
-import { readAnswer, sendCommand, settleCommand } from "../core/commands.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { createPairingCode, listDevices, removeDevice } from "../core/devices.ts";
-import { createDataDir, databasePath, readSettings } from "../core/settings.ts";
+import { createDataDir, databasePath, readSettings, type Settings } from "../core/settings.ts";
+import { ask, doctor, PATIENCE } from "./doctor.ts";
 
 const USAGE = `Usage:
   dawnshift pair                 lets a new device in: prints an address and a code
   dawnshift devices              lists the paired devices
   dawnshift devices remove <id>  refuses a device from now on
-  dawnshift test-alert           sends a test alert to each device that gets alerts`;
-
-/** How long the runner has to take a command, in milliseconds. */
-const PATIENCE = 15_000;
+  dawnshift test-alert           sends a test alert to each device that gets alerts
+  dawnshift doctor               looks for what is missing here, and says how to fix it`;
 
 const dir = createDataDir();
 
@@ -67,21 +64,31 @@ function remove(id: string): void {
 async function testAlert(): Promise<void> {
   const db = openDb(databasePath(dir), "normal");
   try {
-    const id = sendCommand(db, "test_alert");
-    const deadline = Date.now() + PATIENCE;
-    let end: ReturnType<typeof settleCommand>;
-    while (!end) {
-      // It has the command by then, and gives up on a push service sooner than this.
-      if (Date.now() > deadline + PATIENCE) {
-        return fail("The runner has not answered, so it is not known whether anything was sent.");
-      }
-      await pause(200);
-      end = Date.now() < deadline ? readAnswer(db, id) : settleCommand(db, id);
+    // It gives up on a push service sooner than this.
+    const end = await ask(db, "test_alert", PATIENCE);
+    if (end === "gone" || end === "late") {
+      return fail("The runner has not answered, so it is not known whether anything was sent.");
     }
     if (end === "withdrawn") return fail("The runner is not answering, so nothing was sent.");
     if (!end.ok) return fail(`The test did not work: ${end.reason}`);
     const { sent } = z.object({ sent: z.int() }).parse(end.result);
     console.log(`Sent a test alert to ${sent} ${sent === 1 ? "device" : "devices"}.`);
+  } finally {
+    db.close();
+  }
+}
+
+async function checkUp(): Promise<void> {
+  let settings: Settings;
+  try {
+    settings = readSettings(dir);
+  } catch (error) {
+    return fail((error as Error).message);
+  }
+  console.log("Looking. This takes about a minute.\n");
+  const db = openDb(databasePath(dir), "normal");
+  try {
+    if ((await doctor(db, dir, settings)) > 0) process.exitCode = 1;
   } finally {
     db.close();
   }
@@ -94,4 +101,5 @@ else if (command === "devices" && args.length === 1) devices();
 else if (command === "devices" && what === "remove" && args.length === 3 && /^\d+$/.test(id)) {
   remove(id);
 } else if (command === "test-alert" && args.length === 1) await testAlert();
+else if (command === "doctor" && args.length === 1) await checkUp();
 else fail(USAGE);
