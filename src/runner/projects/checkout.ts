@@ -1,5 +1,5 @@
 // The one place that runs programs in Dawnshift's own clone of a project.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -50,13 +50,17 @@ export function environment({ checkout }: Project): Record<string, string> {
 
 type Ended = { status: number; stdout: string; stderr: string };
 
-/** Runs a program in the clone. Rejects when it cannot start or does not end by itself. */
+/**
+ * Runs a program in the clone. Rejects when it cannot start or does not end by itself, and at once
+ * when `signal` is aborted, which also ends the program.
+ */
 export function runIn(
   project: Project,
   program: string,
   args: string[],
   extra: Record<string, string> = {},
   input?: string,
+  signal?: AbortSignal,
 ): Promise<Ended> {
   return new Promise((done, fail) => {
     const options = {
@@ -64,6 +68,7 @@ export function runIn(
       env: { ...environment(project), ...extra },
       timeout: TIME_LIMIT,
       maxBuffer: 64 * 1024 * 1024,
+      ...(signal && { signal }),
     };
     const child = execFile(program, args, options, (error, stdout, stderr) => {
       if (!error) done({ status: 0, stdout, stderr });
@@ -83,6 +88,44 @@ export async function git(project: Project, ...args: string[]): Promise<string> 
   // A time in the message would make each failure look like a new one.
   const message = stderr.trim().replace(/ after \d+ ms/g, "");
   throw new Error(`git ${args[0]}: ${message || `ended with ${status}`}`);
+}
+
+/**
+ * Which of the texts is in one of the objects of the clone, named by their hashes: what files hold,
+ * the names in folders, and commits with their messages. Undefined when none is. The objects can
+ * be larger than what fits in memory. Belongs in a turn.
+ */
+export function findIn(
+  project: Project,
+  objects: string,
+  texts: readonly string[],
+): Promise<string | undefined> {
+  return new Promise((done, fail) => {
+    const child = spawn("git", ["cat-file", "--batch"], {
+      cwd: project.checkout,
+      env: environment(project),
+      timeout: TIME_LIMIT,
+    });
+    // A text can begin in one part of the output and end in the next.
+    const overlap = Math.max(...texts.map((text) => Buffer.byteLength(text))) - 1;
+    let rest = Buffer.alloc(0);
+    let found: string | undefined;
+    let said = "";
+    child.stdout.on("data", (part: Buffer) => {
+      const bytes = Buffer.concat([rest, part]);
+      found ??= texts.find((text) => bytes.includes(text));
+      rest = bytes.subarray(Math.max(0, bytes.length - overlap));
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+      said = (said + text).slice(-2000);
+    });
+    child.on("error", fail);
+    child.on("close", (status) => {
+      if (status === 0) done(found);
+      else fail(new Error(`git cat-file: ${said.trim() || `ended with ${status}`}`));
+    });
+    child.stdin.on("error", () => {}).end(objects);
+  });
 }
 
 /**

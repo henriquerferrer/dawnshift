@@ -57,6 +57,18 @@ export async function backlogDir(project: Project): Promise<string> {
   return dir.endsWith("/") ? dir : `${dir}/`;
 }
 
+/** The text of a feature's own file as `listFeatures` gives it. Belongs in `withFreshCheckout`. */
+export async function readFeature(
+  project: Project,
+  id: string,
+): Promise<{ path: string; body: string | undefined }> {
+  const path = `${await backlogDir(project)}${id}.md`;
+  // Without the file this prints nothing, also when its folder went with it.
+  const entry = await git(project, "ls-tree", "-z", "HEAD", "--", path);
+  const isFile = /^\d+ blob /.test(entry);
+  return { path, body: isFile ? await readFile(join(project.checkout, path), "utf8") : undefined };
+}
+
 async function readItems(project: Project, dir: string): Promise<Item[]> {
   let listing: string;
   try {

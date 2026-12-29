@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Fixture, item, put } from "../projects/fixture.ts";
-import type { Programs } from "./driver.ts";
+import type { Programs } from "./github.ts";
 
 export const PR = 7;
 export const HEAD = "a".repeat(40);
@@ -29,6 +29,26 @@ export type WorkflowRun = {
   created_at: string;
   run_started_at: string;
   jobs: Job[];
+  /** The number of the repository it came from, when that is not the project's own. */
+  from?: number;
+};
+/** The number of the project's own repository. */
+export const OWN = 1;
+/** What somebody wrote about a pull request: below it, as a review, or at a line. */
+export type Said = { as: "comment" | "review" | "line"; by: string; at: string; body: string };
+export type Pull = {
+  number: number;
+  state: "open" | "closed";
+  merged_at: string | null;
+  title: string;
+  /** Who opened it. Dawnshift works as `owner`. */
+  by: string;
+  base: string;
+  /** Where its branch is. `{owner}` is who has the project's own repository. */
+  head: { ref: string; owner: string; repo: number | null };
+  /** Its commit, when that is not the one its branch is at in `origin` now. */
+  sha?: string;
+  said: Said[];
 };
 export type GitHub = {
   pr: {
@@ -51,7 +71,17 @@ export type GitHub = {
   refusesRerun: string[];
   /** The repository and the branch that a merge brings to the default branch there. */
   lands?: [string, string];
+  /** The pull requests, for the tests that open them. The others use `pr`. */
+  pulls?: Pull[];
+  /** The folder of the project's own repository, where the pull requests have their branches. */
+  origin?: string;
+  /** How far its clock is ahead of the runner's, in milliseconds. */
+  ahead: number;
+  /** What a job printed, by its number. */
+  logs: Record<string, string>;
   down: boolean;
+  /** It answers questions that have this text in them with an error. */
+  refuses?: string;
   /** How long each answer takes, in milliseconds. */
   slow: number;
 };
@@ -90,7 +120,15 @@ export class MergeFixture extends Fixture {
     const gh = join(this.root, "bin", "gh");
     mkdirSync(join(this.root, "bin"));
     const answer = fileURLToPath(new URL("./gh.worker.ts", import.meta.url));
-    const script = `#!/bin/sh\nexec '${process.execPath}' '${answer}' '${this.#file}' "$@"\n`;
+    // The question for the login is answered here, because it comes before each other one.
+    const script = `#!/bin/sh
+if [ "$*" = "auth token" ] && [ "$HOME" != /var/empty ]; then
+  echo '["auth","token"]' >> '${this.#file}.log'
+  echo the-login
+  exit
+fi
+exec '${process.execPath}' '${answer}' '${this.#file}' "$@"
+`;
     writeFileSync(gh, script, { mode: 0o755 });
     // The scripts look for programs beside `gh` first. On a Mac they would show a real alert.
     writeFileSync(join(this.root, "bin", "osascript"), "#!/bin/sh\n", { mode: 0o755 });
@@ -115,6 +153,8 @@ export class MergeFixture extends Fixture {
       onMain: {},
       afterRerun: {},
       refusesRerun: [],
+      ahead: 0,
+      logs: {},
       down: false,
       slow: 0,
     };
@@ -135,10 +175,13 @@ export class MergeFixture extends Fixture {
     this.github = github;
   }
 
-  /** Whether GitHub answers nothing but the question for the login until this is false again. */
-  set holdsAnswers(holds: boolean) {
-    if (holds) writeFileSync(`${this.#file}.hold`, "");
-    else rmSync(`${this.#file}.hold`, { force: true });
+  /**
+   * Which questions GitHub does not answer until this is false again: those that have the text in
+   * them, or with `true` each one but that for the login.
+   */
+  set holdsAnswers(holds: boolean | string) {
+    if (holds === false) rmSync(`${this.#file}.hold`, { force: true });
+    else writeFileSync(`${this.#file}.hold`, holds === true ? "" : holds);
   }
 
   /** What `gh` was asked so far. */

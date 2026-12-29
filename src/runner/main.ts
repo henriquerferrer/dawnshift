@@ -9,10 +9,14 @@ import { createDataDir, databasePath } from "../core/settings.ts";
 import { ClaudeRunner } from "./agents/runner.ts";
 import { checkBeforeStart, checkContainer } from "./container/check.ts";
 import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
-import { Engine, type StageRunner, type Stages } from "./loop/engine.ts";
+import { Engine, type Stages } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { buildStage } from "./stages/build.ts";
+import { checksStage } from "./stages/checks.ts";
 import { fixStage } from "./stages/fix.ts";
+import { mergeStage } from "./stages/merge.ts";
+import { publishStage } from "./stages/publish.ts";
+import { closeRun } from "./stages/pull-request.ts";
 import { reviewStage } from "./stages/review.ts";
 import type { Parts } from "./stages/work.ts";
 import { version } from "./version.ts";
@@ -111,6 +115,7 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
       await closeGate(dir, run).catch(complain);
       await removeWorkspace(dir, run);
     },
+    closeRun({ dir }),
   );
   // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
   // that waited for a runner is carried out before any work begins.
@@ -126,12 +131,6 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
 
 const complain = (error: Error) => console.error(error.message);
 
-/** Stands in for the stages until F1.13 brings them. */
-const missing: StageRunner = async ({ stage }) => ({
-  kind: "stuck",
-  reason: `this version of Dawnshift has no ${stage} stage yet`,
-});
-
 if (import.meta.main) {
   try {
     const dir = createDataDir();
@@ -145,9 +144,9 @@ if (import.meta.main) {
       build: buildStage(parts),
       review: reviewStage(parts),
       fix: fixStage(parts),
-      publish: missing,
-      checks: missing,
-      merge: missing,
+      publish: publishStage({ dir }),
+      checks: checksStage({ dir }),
+      merge: mergeStage({ dir }),
     });
   } catch (error) {
     console.error((error as Error).message);

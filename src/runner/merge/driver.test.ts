@@ -150,6 +150,19 @@ describe("the driver itself, against a stand-in for GitHub", () => {
     expect(fixture.asked("pr", "merge")).toEqual([]);
   });
 
+  test("a commit other than the expected one does not merge, also after a first look that failed", async () => {
+    const look = () => tick(fixture.dir, PR, fixture.programs, undefined, "b".repeat(40));
+    fixture.onGitHub((github) => {
+      github.down = true;
+    });
+    expect(await look()).toEqual({ kind: "again" });
+    fixture.onGitHub((github) => {
+      github.down = false;
+    });
+    expect(await look()).toEqual({ kind: "again" });
+    expect(fixture.asked("pr", "merge")).toEqual([]);
+  });
+
   test("a closed pull request and a missing tool are stuck, also when a check was red before", async () => {
     fixture.onGitHub((github) => {
       github.runs = [runOf(CI, failed)];

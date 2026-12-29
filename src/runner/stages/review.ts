@@ -5,6 +5,7 @@ import { inTurn } from "../projects/checkout.ts";
 import { header } from "../projects/features.ts";
 import { commitOf, sendIn } from "../workspace/commits.ts";
 import { branchOf, createReview, projectOf } from "../workspace/folders.ts";
+import { wasReviewed } from "./base.ts";
 import { indented, ReviewResult, renderPrompt } from "./render.ts";
 import { BEGIN, type Parts } from "./work.ts";
 
@@ -79,9 +80,11 @@ function rolesFor({ feature_body }: Run): (keyof typeof LOOKS)[] {
 /** The findings in the event of a review, where the lines of one after its first are set in. */
 export const findingsIn = (detail: string): string[] => detail.split(/\n(?! )/);
 
-/** Whether the last review approved the commit that the run's branch is at now. */
+/**
+ * Whether the last review approved what the run's branch is at now, but for merges of the default
+ * branch.
+ */
 export async function isReviewed(dir: string, run: Run): Promise<boolean> {
   const project = projectOf(dir, run);
-  const commit = await inTurn(() => commitOf(project, branchOf(run)));
-  return commit !== "" && commit === run.reviewed_sha;
+  return inTurn(async () => wasReviewed(project, run, await commitOf(project, branchOf(run))));
 }
