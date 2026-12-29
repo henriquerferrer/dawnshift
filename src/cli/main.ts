@@ -14,8 +14,21 @@ const USAGE = `Usage:
 
 const dir = createDataDir();
 
+/**
+ * Leaves it to the app and the runner to bring the database up to date. A command that did could do so
+ * just after an undone update had put the version before back, which could not use it then.
+ */
+function open(): Db {
+  try {
+    return openDb(databasePath(dir), "normal", undefined, { mayUpgrade: false });
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
+}
+
 function withDb<T>(fn: (db: Db) => T): T {
-  const db = openDb(databasePath(dir), "normal");
+  const db = open();
   try {
     return fn(db);
   } finally {
@@ -62,7 +75,7 @@ function remove(id: string): void {
 }
 
 async function testAlert(): Promise<void> {
-  const db = openDb(databasePath(dir), "normal");
+  const db = open();
   try {
     // It gives up on a push service sooner than this.
     const end = await ask(db, "test_alert", PATIENCE);
@@ -86,7 +99,7 @@ async function checkUp(): Promise<void> {
     return fail((error as Error).message);
   }
   console.log("Looking. This takes about a minute.\n");
-  const db = openDb(databasePath(dir), "normal");
+  const db = open();
   try {
     if ((await doctor(db, dir, settings)) > 0) process.exitCode = 1;
   } finally {

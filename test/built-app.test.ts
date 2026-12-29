@@ -5,7 +5,9 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
 import { addProject, addRun, pairedDevice } from "../e2e/seed.ts";
 import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
+import { askApp } from "../src/cli/health.ts";
 import { sendCommand } from "../src/core/commands.ts";
+import { MIGRATIONS } from "../src/core/db/migrations/index.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode } from "../src/core/devices.ts";
 import { databasePath } from "../src/core/settings.ts";
@@ -32,6 +34,15 @@ afterAll(async () => {
   db?.close();
   if (app) rmSync(app.dataDir, { recursive: true });
   if (copy) rmSync(copy, { recursive: true });
+});
+
+test("the health check passes in production, and asks by the app's own address", async () => {
+  const { port } = app;
+  const version = expect.stringMatching(/^0\.0\.0\+[0-9a-f]{12}$/);
+  const answer = await askApp({ port, origin: app.url });
+  expect(answer).toEqual({ status: 200, health: { ok: true, version, schema: MIGRATIONS.length } });
+  expect(await askApp({ port, origin: "https://other.example.ts.net" })).toEqual({ status: 403 });
+  expect(await askApp({ port: await freePort(), origin: app.url })).toBeUndefined();
 });
 
 /** Calls a server function as a page of the app does. */

@@ -1,6 +1,6 @@
 // Builds the app from a copy of the project, for tests that change it or run beside each other.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -17,8 +17,23 @@ export function copyProject(): string {
   ]) {
     cpSync(name, join(copy, name), { recursive: true });
   }
-  symlinkSync(resolve("node_modules"), join(copy, "node_modules"));
+  linkPackages(copy);
   return copy;
+}
+
+const PACKAGES = resolve(import.meta.dirname, "../node_modules");
+
+/**
+ * Gives a copy the packages of this project. Each is a link of its own, because a build writes in
+ * `node_modules` as well, and two builds at a time must not get each other's files.
+ */
+export function linkPackages(copy: string): void {
+  mkdirSync(join(copy, "node_modules"));
+  for (const name of readdirSync(PACKAGES)) {
+    // What builds have left there.
+    if (name === ".nitro" || name.startsWith(".vite")) continue;
+    symlinkSync(join(PACKAGES, name), join(copy, "node_modules", name));
+  }
 }
 
 export function build(copy: string): { status: number | null; output: string } {

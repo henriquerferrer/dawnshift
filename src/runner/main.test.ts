@@ -1,14 +1,18 @@
 import { type ChildProcess, fork, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { addProject, ask, pairedDevice } from "../../e2e/seed.ts";
+import { saveSubscription } from "../core/alerts.ts";
 import { readAnswer, sendCommand } from "../core/commands.ts";
 import type { CommandAnswer } from "../core/contract.ts";
-import { type Db, openDb } from "../core/db/open.ts";
+import { type Db, openDb, write } from "../core/db/open.ts";
+import { answerQuestion } from "../core/questions.ts";
 import { runnerAlive } from "../core/runner-status.ts";
 import { databasePath } from "../core/settings.ts";
+import { updatePath } from "../core/update.ts";
 import { version } from "./version.ts";
 
 /** Enough for a process to start on a busy machine. */
@@ -129,4 +133,55 @@ test("the heartbeat carries the version and is repeated", async () => {
   expect(db.prepare("SELECT version FROM runner_status").pluck().get()).toBe(version());
   const first = beatAt();
   await expect.poll(beatAt, { timeout: PATIENCE }).toBeGreaterThan(first);
+}, 60_000);
+
+/** What a runner changes when it works. */
+const work = () =>
+  ["runs", "run_events", "questions", "commands", "alerts", "features", "push_key"].map((table) =>
+    db.prepare(`SELECT * FROM ${table}`).all(),
+  );
+
+test("a runner on hold sends its heartbeat and does nothing else until the hold is lifted", async () => {
+  addProject(dir);
+  answerQuestion(db, { id: ask(db), option: "Drop the index" });
+  pairedDevice(dir);
+  saveSubscription(db, 1, {
+    endpoint: "https://web.push.apple.com/1",
+    keys: { p256dh: "p", auth: "a" },
+  });
+  write(db, () => {
+    db.exec(`
+      UPDATE questions SET send_at = 1;
+      -- About something that is over, so it is removed and not sent.
+      INSERT INTO alerts (subscription_id, run_id, kind, next_at) VALUES (1, 1, 'stuck', 1);
+      -- Claimed by the runner before this one.
+      INSERT INTO commands (kind, payload, sent_at, claimed_at) VALUES ('refresh', 'null', 1, 1);
+    `);
+  });
+  const waiting = sendCommand(db, "dance");
+  const workDir = mkdtempSync(join(tmpdir(), "dawnshift-work-"));
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ workDir }));
+  writeFileSync(updatePath(dir), "{}");
+  const before = work();
+  const beatAt = () => db.prepare("SELECT beat_at FROM runner_status").pluck().get() ?? 0;
+
+  const runner = fork(resolve("test/scripted-run.worker.ts"), {
+    execArgv: [],
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: dir, DOCKER_HOST: "unix:///nowhere.sock" },
+  });
+  runners.push(runner);
+  await expect.poll(beatAt, { timeout: PATIENCE }).toBeGreaterThan(0);
+  const first = beatAt();
+  await expect.poll(beatAt, { timeout: PATIENCE }).toBeGreaterThan(first as number);
+  expect(work()).toEqual(before);
+  expect(existsSync(join(dir, "stage.pid"))).toBe(false);
+
+  rmSync(updatePath(dir));
+  expect(await answer(waiting)).toMatchObject({ ok: false });
+  expect(readAnswer(db, 1)).toEqual({ ok: false, reason: "interrupted, try again" });
+  await expect.poll(() => existsSync(join(dir, "stage.pid")), { timeout: PATIENCE }).toBe(true);
+  await expect
+    .poll(() => db.prepare("SELECT count(*) FROM alerts").pluck().get(), { timeout: PATIENCE })
+    .toBe(0);
+  rmSync(workDir, { recursive: true });
 }, 60_000);

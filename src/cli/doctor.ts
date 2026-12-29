@@ -1,11 +1,13 @@
 // `dawnshift doctor`: whether both programs answer, and what the runner's checks find.
+import { existsSync } from "node:fs";
 import { setTimeout as pause } from "node:timers/promises";
 import { z } from "zod";
 import { readAnswer, sendCommand, settleCommand } from "../core/commands.ts";
-import { type CommandAnswer, Diagnosis, Health } from "../core/contract.ts";
+import { type CommandAnswer, Diagnosis } from "../core/contract.ts";
 import type { Db } from "../core/db/open.ts";
 import { runnerAlive } from "../core/runner-status.ts";
 import { logPath, type Settings } from "../core/settings.ts";
+import { updatePath } from "../core/update.ts";
 
 /** How long the runner has to take a command, in milliseconds. */
 export const PATIENCE = 15_000;
@@ -65,39 +67,17 @@ function stopped(dir: string, program: "app" | "runner", says: string): Diagnosi
   return { name: `The ${program}`, state: "failed", says, fix };
 }
 
-async function checkApp(dir: string, { port, origin }: Settings): Promise<Diagnosis> {
-  // Loaded here, because Node can print a warning about colors when it loads this, and the other
-  // commands do without it.
-  const { request } = await import("node:http");
-  const says = await new Promise<string | undefined>((done) => {
-    // The app refuses each other address than its own.
-    const headers = origin ? { host: new URL(origin).host } : {};
-    const options = { host: "127.0.0.1", port, path: "/api/health", headers, timeout: 10_000 };
-    const asked = request(options, (response) => {
-      let text = "";
-      response.setEncoding("utf8").on("data", (part) => {
-        text += part;
-      });
-      response.on("close", () => {
-        // Without an address of its own the app refuses each request.
-        const isApp = isHealth(text) || (!origin && response.statusCode === 403);
-        done(isApp ? undefined : `something else answers on port ${port}`);
-      });
-    });
-    asked.on("timeout", () => asked.destroy());
-    asked.on("error", () => done("it does not answer"));
-    asked.end();
-  });
-  if (says) return stopped(dir, "app", says);
-  return { name: "The app", state: "ok", says: "it answers", fix: null };
-}
-
-function isHealth(text: string): boolean {
-  try {
-    return Health.safeParse(JSON.parse(text)).success;
-  } catch {
-    return false;
+async function checkApp(dir: string, settings: Settings): Promise<Diagnosis> {
+  // Loaded here, because Node can print a warning about colors when it loads what this needs, and
+  // the other commands do without it.
+  const { askApp } = await import("./health.ts");
+  const answer = await askApp(settings);
+  if (!answer) return stopped(dir, "app", "it does not answer");
+  // Without an address of its own the app refuses each request.
+  if (answer.health || (!settings.origin && answer.status === 403)) {
+    return { name: "The app", state: "ok", says: "it answers", fix: null };
   }
+  return stopped(dir, "app", `something else answers on port ${settings.port}`);
 }
 
 /** Whether the runner answers, and then what its checks found. */
@@ -109,6 +89,11 @@ async function askRunner(
   const rest = "the rest was not looked at";
   const off = stopped(dir, "runner", `it does not answer, so ${rest}`);
   if (!runnerAlive(db)) return [off];
+  if (existsSync(updatePath(dir))) {
+    const says = `it is on hold, because an update is under way or did not finish, so ${rest}`;
+    const fix = "run `just update`, which undoes an update that did not finish";
+    return [{ name: "The runner", state: "failed", says, fix }];
+  }
   const answer = await ask(db, "doctor", longest);
   if (answer === "withdrawn") return [off];
   if (answer === "gone") {

@@ -8,13 +8,22 @@ export type Mode = "normal" | "demo";
 export type Migration = (db: Db) => void;
 
 /** How long to wait, in milliseconds, for another program to let go of the file. */
-const PATIENCE = 10_000;
+export const PATIENCE = 10_000;
 
-export function openDb(path: string, mode: Mode, migrations = MIGRATIONS): Db {
+/**
+ * Opens the database, and makes it if it is not there. Brings one from an older version up to date,
+ * unless `mayUpgrade` is false: then it throws.
+ */
+export function openDb(
+  path: string,
+  mode: Mode,
+  migrations = MIGRATIONS,
+  { mayUpgrade = true } = {},
+): Db {
   const db = new Database(path, { timeout: PATIENCE });
   try {
     turnOnWal(db);
-    db.transaction(() => migrate(db, path, mode, migrations)).immediate();
+    db.transaction(() => migrate(db, path, mode, migrations, mayUpgrade)).immediate();
     // From here on SQLite refuses changes, except inside `write`.
     db.pragma("query_only = ON");
     return db;
@@ -49,7 +58,13 @@ export function write<T>(db: Db, fn: () => T): T {
   }
 }
 
-function migrate(db: Db, path: string, mode: Mode, migrations: readonly Migration[]): void {
+function migrate(
+  db: Db,
+  path: string,
+  mode: Mode,
+  migrations: readonly Migration[],
+  mayUpgrade: boolean,
+): void {
   const from = schemaVersion(db);
   if (from > migrations.length) {
     throw new Error(
@@ -63,6 +78,11 @@ function migrate(db: Db, path: string, mode: Mode, migrations: readonly Migratio
     }
   }
   if (from === migrations.length) return;
+  if (from > 0 && !mayUpgrade) {
+    throw new Error(
+      `${path} is still as an older version of Dawnshift left it. The app and the runner of this version bring it up to date when they start. During an update, try again in a minute.`,
+    );
+  }
   for (const migration of migrations.slice(from)) migration(db);
   if (from === 0) db.prepare("INSERT INTO meta VALUES ('mode', ?)").run(mode);
   db.pragma(`user_version = ${migrations.length}`);

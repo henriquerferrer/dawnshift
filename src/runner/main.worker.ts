@@ -1,7 +1,8 @@
 // A runner for main.test.ts that can carry out a few commands. It tells its parent what it does.
-import { startRunner } from "./main.ts";
+import { openRunner, startRunner } from "./main.ts";
 
-startRunner(process.argv[2] as string, {
+const dir = process.argv[2] as string;
+startRunner(dir, openRunner(dir), {
   stop: (payload) => {
     process.send?.({ stop: payload });
     return process.argv.includes("hang") ? new Promise(() => {}) : "stopped";

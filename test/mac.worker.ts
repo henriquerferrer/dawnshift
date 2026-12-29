@@ -1,6 +1,6 @@
-// Stands in for the programs of a Mac that `install-service` calls. It keeps what it knows in the
-// folder that its first argument names, and adds each call to the log there. As launchd, it starts
-// real processes from the files that it is given, each in a process group of its own.
+// Stands in for the programs of a Mac that `install-service` and `update` call. It keeps what it
+// knows in the folder that its first argument names, and adds each call to the log there. As
+// launchd, it starts real processes from the files that it is given, each in a process group of its own.
 import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import { linkPackages } from "./build.ts";
 import { launchdFileOf, type Service } from "./mac.ts";
 
 const [state, program, ...args] = process.argv.slice(2) as [string, string, ...string[]];
@@ -22,7 +23,9 @@ function end(status: number, said = ""): never {
   process.exit(status);
 }
 
-if (program === "just" && args[0] === "build") {
+if (program === "pnpm") {
+  if (!existsSync("node_modules")) linkPackages(process.cwd());
+} else if (program === "just" && args[0] === "build") {
   if (!existsSync(".output")) {
     const env = { ...process.env, NODE_ENV: "production" };
     end(spawnSync("node_modules/.bin/vite", ["build"], { env, stdio: "inherit" }).status ?? 1);
