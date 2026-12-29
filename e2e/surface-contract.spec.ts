@@ -118,15 +118,17 @@ test("says that it is reconnecting, keeps the content, and reads again once it i
 test("another screen still opens while the connection is lost", async ({ app, page }) => {
   seed(app.dataDir, "empty");
   await app.start();
-  // The screens that the navigation leads to have something to read. This one does not.
-  await page.goto(`${app.url}/runs/abc`);
-  await page.waitForLoadState("networkidle");
-  await mainNavigation(page).getByRole("link", { name: "Waiting" }).click();
-  await expect(heading(page)).toHaveText("Waiting");
+  await page.goto(`${app.url}/waiting`);
   await page.waitForLoadState("networkidle");
   await app.kill();
   await expect(reconnecting(page)).toBeVisible();
-  await page.goBack();
+  // The Run screen is first opened now, so its code has to be in the page already. The screens that
+  // the navigation leads to have something to read. This one does not, and no link leads to it.
+  await page.evaluate(async () => {
+    const router = window.__TSR_ROUTER__;
+    if (!router) throw new Error("there is no router");
+    await router.navigate({ to: "/runs/$id", params: { id: "abc" } });
+  });
   await expect(heading(page)).toHaveText("Run");
   await expect(page.getByText("There is no run at this address.")).toBeVisible();
   await expect(reconnecting(page)).toBeVisible();
