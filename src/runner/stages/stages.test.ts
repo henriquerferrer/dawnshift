@@ -266,6 +266,20 @@ test.each<[string, () => unknown, string]>([
     () => fixture.build({ ...DONE, ".github/workflows/ci.yml": "on: push\n" }),
     ".github/workflows/ci.yml",
   ],
+  [
+    "a Mac would mix up a new file with one that is there",
+    () => {
+      // By way of the index, because this disk may not hold the two.
+      const repo = fixture.in("build/repo");
+      fixture.build({ "app.txt": "one\n", ...DONE });
+      const blob = gitIn(repo, "rev-parse", "HEAD:app.txt");
+      gitIn(repo, "update-index", "--add", "--cacheinfo", `100644,${blob},Readme.md`);
+      gitIn(repo, "commit", "--quiet", "--message", "work");
+      gitIn(repo, "config", "core.ignorecase", "false");
+      gitIn(repo, "update-index", "--skip-worktree", "Readme.md", "README.md");
+    },
+    "Readme.md with README.md",
+  ],
   ["history was rewritten", amends, "history was rewritten"],
   ["the branch was renamed", renames, `there is no branch ${BRANCH}`],
   [

@@ -1,5 +1,5 @@
 // What a run may not change, because it steers the checks, or runs on the owner's computer the next
-// time they open the project.
+// time they open the project, or because the owner's disk would mix it up with something else.
 import { posix } from "node:path";
 import { asOnDisk, git, runIn } from "../projects/checkout.ts";
 import { backlogDir, header } from "../projects/features.ts";
@@ -37,6 +37,11 @@ export type Diff = {
    * default branch as it is now.
    */
   behindLinks: readonly string[];
+  /**
+   * The paths that a new one could be mixed up with: those of the run's commit, and of the default
+   * branch as it is now without the ones that the run removes.
+   */
+  there: readonly string[];
   /** The folder of the item files, such as `roadmap/`, or an empty text for the whole project. */
   backlog: string;
   /** The feature's own file, and whether its status, now `done`, is the one line that differs. */
@@ -61,6 +66,54 @@ export function ownerOnly({ changes, behindLinks, backlog, own }: Diff): string[
   return changes
     .filter((change) => steers(change) || (touchesBacklog(change) && refusedInBacklog(change)))
     .map(({ path }) => path);
+}
+
+/** A path that the run adds, and another that a Mac's disk would mix up with it. */
+type MixUp = {
+  path: string;
+  /** A folder ends in a slash. */
+  other: string;
+};
+
+/**
+ * What the run adds and a Mac would mix up with something else. A place on its disk holds one file
+ * or link, or is a folder. A folder written in two ways hides nothing.
+ */
+export function mixedUp({ changes, there }: Diff): MixUp[] {
+  /** By their place on the disk. A submodule counts as a file. */
+  const files = new Map<string, Set<string>>();
+  const folders = new Map<string, Set<string>>();
+  const add = (to: typeof files, place: string, path: string) =>
+    to.set(place, (to.get(place) ?? new Set()).add(path));
+  for (const path of there) {
+    const { place, around } = placesOf(path);
+    add(files, place, path);
+    for (const folder of around) add(folders, folder.place, `${folder.path}/`);
+  }
+  return changes
+    .filter(({ before, after }) => before === null && after !== null)
+    .flatMap(({ path }) => {
+      const { place, around } = placesOf(path);
+      const others = [
+        ...(files.get(place) ?? []),
+        ...(folders.get(place) ?? []),
+        ...around.flatMap((folder) => [...(files.get(folder.place) ?? [])]),
+      ];
+      return others.filter((other) => other !== path).map((other) => ({ path, other }));
+    });
+}
+
+type Place = { path: string; place: string };
+
+/** Where a path is on a Mac's disk, and the folders around it. */
+function placesOf(path: string): Place & { around: Place[] } {
+  const place = asOnDisk(path);
+  const [names, places] = [path.split("/"), place.split("/")];
+  const around = names.slice(1).map((_, index) => ({
+    path: names.slice(0, index + 1).join("/"),
+    place: places.slice(0, index + 1).join("/"),
+  }));
+  return { path, place, around };
 }
 
 const isNamed = (path: string) => path.split("/").some((name) => NAMES.has(asOnDisk(name)));
@@ -90,11 +143,17 @@ export async function readDiff(
   const { before, after } = changes.find((change) => change.path === path) ?? {};
   const onlyStatus = Boolean(before && after) && (await isStatusOnly(project, path, from, to));
   // The owner may have made a link since, to a file that the run had changed by then.
+  const now = await entriesOf(project, `refs/remotes/origin/${project.defaultBranch}`);
   const behindLinks = [
-    ...(await linked(project, from)),
-    ...(await linked(project, `refs/remotes/origin/${project.defaultBranch}`)),
+    ...(await linked(project, await entriesOf(project, from))),
+    ...(await linked(project, now)),
   ];
-  return { changes, behindLinks, backlog, own: { path, onlyStatus } };
+  const removed = new Set(changes.filter(({ after }) => after === null).map(({ path }) => path));
+  const there = [
+    ...(await entriesOf(project, to)).map(({ path }) => path),
+    ...now.map(({ path }) => path).filter((path) => !removed.has(path)),
+  ];
+  return { changes, behindLinks, there, backlog, own: { path, onlyStatus } };
 }
 
 const modeOf = (mode: string) => (mode === "000000" ? null : mode);
@@ -151,19 +210,26 @@ async function isStatusOnly(
   );
 }
 
-type Link = { path: string; blob: string };
+/** What a commit holds at a path. */
+type Entry = { path: string; mode: string; blob: string };
+
+/** The files, links and submodules of a commit. */
+async function entriesOf(project: Project, commit: string): Promise<Entry[]> {
+  const entries: Entry[] = [];
+  for (const entry of (await git(project, "ls-tree", "-r", "-z", commit)).split("\0")) {
+    const [, mode, blob, path] = /^(\d+) \w+ (\w+)\t(.*)$/s.exec(entry) ?? [];
+    if (mode && blob && path) entries.push({ path, mode, blob });
+  }
+  return entries;
+}
 
 /** Where the links of a commit lead that have one of the names, are in such a folder, or behind one. */
-async function linked(project: Project, commit: string): Promise<string[]> {
-  const links: Link[] = [];
-  for (const entry of (await git(project, "ls-tree", "-r", "-z", commit)).split("\0")) {
-    const [, mode, blob = "", path = ""] = /^(\d+) \w+ (\w+)\t(.*)$/s.exec(entry) ?? [];
-    if (mode === LINK) links.push({ path, blob });
-  }
+async function linked(project: Project, entries: readonly Entry[]): Promise<string[]> {
+  const links = entries.filter(({ mode }) => mode === LINK);
   const found = new Set<string>();
   /** Where they end, without the links on the way. */
   const ends: string[] = [];
-  const followed = new Set<Link>();
+  const followed = new Set<Entry>();
   for (;;) {
     const next = links.find(
       (link) =>
@@ -186,7 +252,7 @@ const MOST_LINKS = 40;
 /** The links on the way from a path, and where it ends, or null when that is not in the project. */
 async function follow(
   project: Project,
-  links: readonly Link[],
+  links: readonly Entry[],
   path: string,
 ): Promise<{ way: string[]; end: string | null }> {
   const way: string[] = [];

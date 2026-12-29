@@ -19,7 +19,7 @@ import {
   uncommitted,
 } from "../workspace/commits.ts";
 import { branchOf, createWorkspace, projectOf } from "../workspace/folders.ts";
-import { ownerOnly, readDiff, statusIn } from "./owner-only.ts";
+import { mixedUp, ownerOnly, readDiff, statusIn } from "./owner-only.ts";
 
 /** What the stages work with. */
 export type Parts = {
@@ -185,9 +185,18 @@ async function lookAt(
       problems.push(`It is not clear where the branch left \`${defaultBranch}\`. ${merge}.`);
       return problems;
     }
-    const refused = ownerOnly(await readDiff(project, id, from, commit));
+    const diff = await readDiff(project, id, from, commit);
+    const refused = ownerOnly(diff);
     if (refused.length > 0) {
       problems.push(`The work changes what only the owner may change:\n${firstOf(refused)}`);
+    }
+    const mixUps = mixedUp(diff).map(({ path, other }) => `${path} with ${other}`);
+    if (mixUps.length > 0) {
+      const names =
+        "It takes names that differ in capitals, or in how an accent is written, for one";
+      problems.push(
+        `A Mac would mix up what the work adds with what is on the branch or on \`${defaultBranch}\`. ${names}:\n${firstOf(mixUps)}`,
+      );
     }
     return problems;
   });

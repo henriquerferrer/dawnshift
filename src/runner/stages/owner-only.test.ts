@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { withFreshCheckout } from "../projects/checkout.ts";
 import { auditRecord, Fixture, gitIn, item } from "../projects/fixture.ts";
 import { lastMet } from "../workspace/commits.ts";
-import { ownerOnly, readDiff } from "./owner-only.ts";
+import { type Diff, mixedUp, ownerOnly, readDiff } from "./owner-only.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -35,22 +35,28 @@ function put(repo: string, path: string, text: string, mode = "100644"): void {
   const file = join(fixture.root, "text");
   writeFileSync(file, text);
   const blob = gitIn(repo, "hash-object", "-w", "--no-filters", file);
-  gitIn(repo, "update-index", "--add", "--cacheinfo", `${mode},${blob},${path}`);
+  // On a Mac, git would write an accent that is a letter of its own in one way.
+  const asGiven = ["-c", "core.precomposeunicode=false"];
+  gitIn(repo, ...asGiven, "update-index", "--add", "--cacheinfo", `${mode},${blob},${path}`);
 }
 const link = (repo: string, path: string, target: string) => put(repo, path, target, LINK);
 const drop = (repo: string, path: string) =>
   gitIn(repo, "update-index", "--force-remove", "--", path);
 const commit = (repo: string) => gitIn(repo, "commit", "--quiet", "--message", "work");
 
-/** The paths of the run's work that are refused. */
-async function refused(): Promise<string[]> {
+/** The paths of the run's work that are refused as the owner's. */
+const refused = async () => ownerOnly(await diff());
+/** Each path that the run adds and that is refused for its place on the disk, with what is there. */
+const mixUps = async () => mixedUp(await diff()).map(({ path, other }) => `${path} = ${other}`);
+
+async function diff(): Promise<Diff> {
   const { project } = fixture;
   return withFreshCheckout(project, async () => {
     gitIn(project.checkout, "fetch", "--quiet", clone, "+run:run");
     const to = gitIn(project.checkout, "rev-parse", "run");
     const [from = "", ...others] = await lastMet(project, to);
     expect(others).toEqual([]);
-    return ownerOnly(await readDiff(project, "F1.1", from, to));
+    return readDiff(project, "F1.1", from, to);
   });
 }
 
@@ -316,4 +322,133 @@ test("the same changes by the owner are allowed, before and after the run merges
   gitIn(clone, "reset", "--quiet", "--hard", "HEAD~1");
   gitIn(clone, "merge", "--quiet", "--strategy", "ours", "--no-edit", "origin/main");
   expect(await refused(), "merged in and undone").toEqual(theirs);
+});
+
+/** What is there, what the run adds, and what of that is refused. */
+type Meeting = [string, there: string[], adds: string[], mixUps: string[]];
+const NOTE = "roadmap/discovered/old-note.md";
+const RULES = "packages/one/CLAUDE.md";
+/** A name that ends in `@` is a link. */
+function putAll(repo: string, paths: string[]): void {
+  for (const path of paths) {
+    if (path.endsWith("@")) link(repo, path.slice(0, -1), "elsewhere");
+    else put(repo, path, "text\n");
+  }
+}
+
+const refusedMeetings: Meeting[] = [
+  [
+    "a note in other capitals",
+    [NOTE],
+    ["roadmap/discovered/OLD-note.md"],
+    [`roadmap/discovered/OLD-note.md = ${NOTE}`],
+  ],
+  ["a code file in other capitals", ["src/a.ts"], ["src/A.ts"], ["src/A.ts = src/a.ts"]],
+  ["a file in a folder in other capitals", ["src/a.ts"], ["SRC/a.ts"], ["SRC/a.ts = src/a.ts"]],
+  ["a link in other capitals", ["src/a.ts"], ["src/A.ts@"], ["src/A.ts = src/a.ts"]],
+  ["a file in the place of a link", ["src/a.ts@"], ["src/A.ts"], ["src/A.ts = src/a.ts"]],
+  [
+    "an accent that is written the other way",
+    ["src/caf\u00e9.ts"],
+    ["src/cafe\u0301.ts"],
+    ["src/cafe\u0301.ts = src/caf\u00e9.ts"],
+  ],
+  ["a link in the place of a folder", [RULES], ["Packages@"], ["Packages = packages/"]],
+  ["a file in the place of a folder", [RULES], ["Packages"], ["Packages = packages/"]],
+  [
+    "a link in the place of a folder in a folder",
+    [RULES],
+    ["packages/One@"],
+    ["packages/One = packages/one/"],
+  ],
+  ["a link in the place of a folder of code", ["src/a.ts"], ["Src@"], ["Src = src/"]],
+  ["a file in the place of a folder of code", ["src/a.ts"], ["Src"], ["Src = src/"]],
+  ["a link in the place of the backlog", [NOTE], ["Roadmap@"], ["Roadmap = roadmap/"]],
+  [
+    "a folder in the place of a code file",
+    ["src/index.ts"],
+    ["src/INDEX.ts/x.ts"],
+    ["src/INDEX.ts/x.ts = src/index.ts"],
+  ],
+  [
+    "a folder in the place of a note",
+    [NOTE],
+    ["roadmap/discovered/OLD-note.md/x/y.ts"],
+    [`roadmap/discovered/OLD-note.md/x/y.ts = ${NOTE}`],
+  ],
+  [
+    "a folder in the place of a link",
+    ["src/tools@"],
+    ["src/Tools/x.ts"],
+    ["src/Tools/x.ts = src/tools"],
+  ],
+  [
+    "one in the place of several",
+    ["src/a.ts", "src/b/c.ts", "src/B/d.ts"],
+    ["src/A.ts", "SRC/b"],
+    ["SRC/b = src/B/", "SRC/b = src/b/", "src/A.ts = src/a.ts"],
+  ],
+];
+
+test.each(refusedMeetings)("%s is refused as a mix-up", async (_, there, adds, expected) => {
+  putAll(fixture.origin, there);
+  commit(fixture.origin);
+  putAll(clone, adds);
+  commit(clone);
+  expect(await mixUps(), "on the default branch as it is now").toEqual(expected);
+  gitIn(clone, "reset", "--quiet", "--hard", "HEAD~1");
+  gitIn(clone, "pull", "--quiet", "origin", "main");
+  putAll(clone, adds);
+  commit(clone);
+  expect(await mixUps(), "in the run's commit").toEqual(expected);
+
+  // What the owner removes meanwhile is still in the run's commit.
+  for (const path of there) drop(fixture.origin, path.replace("@", ""));
+  commit(fixture.origin);
+  expect(await mixUps(), "in the run's commit alone").toEqual(expected);
+});
+
+test("two paths that the run adds itself are refused when a Mac would mix them up", async () => {
+  putAll(clone, ["src/a.ts", "src/A.ts", "lib/x", "Lib@"]);
+  commit(clone);
+  expect(await mixUps()).toEqual([
+    "Lib = lib/",
+    "lib/x = Lib",
+    "src/A.ts = src/a.ts",
+    "src/a.ts = src/A.ts",
+  ]);
+});
+
+test("a file where the default branch has a folder of the same name by now is refused", async () => {
+  putAll(fixture.origin, ["src/tools/x.ts", "src/same.ts"]);
+  commit(fixture.origin);
+  putAll(clone, ["src/tools", "src/same.ts"]);
+  commit(clone);
+  expect(await mixUps()).toEqual(["src/tools = src/tools/"]);
+});
+
+test("a rename that changes only capitals, and what hides nothing, are allowed", async () => {
+  putAll(fixture.origin, ["src/Button.tsx", "Parts/a.ts", "Parts/in/b.ts", "lib/x.ts", "lib/y"]);
+  commit(fixture.origin);
+  gitIn(clone, "pull", "--quiet", "origin", "main");
+  for (const path of ["src/Button.tsx", "Parts/a.ts", "Parts/in/b.ts", "lib/y"]) drop(clone, path);
+  putAll(clone, ["src/button.tsx", "parts/a.ts", "parts/In/b.ts", "Lib/new.ts", "lib/Y/z.ts"]);
+  commit(clone);
+  expect(await mixUps()).toEqual([]);
+  // The owner puts another one in the place that the run left.
+  putAll(fixture.origin, ["src/BUTTON.tsx", "Parts/new.ts"]);
+  commit(fixture.origin);
+  expect(await mixUps()).toEqual(["src/button.tsx = src/BUTTON.tsx"]);
+});
+
+test("names that the owner's own commits mix up are not the run's fault", async () => {
+  putAll(fixture.origin, ["src/a.ts", "src/A.ts"]);
+  commit(fixture.origin);
+  put(clone, "src/app.ts", "code\n");
+  commit(clone);
+  expect(await mixUps(), "not merged in yet").toEqual([]);
+  gitIn(clone, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
+  put(clone, "src/a.ts", "changed\n");
+  commit(clone);
+  expect(await mixUps(), "merged in and changed").toEqual([]);
 });
