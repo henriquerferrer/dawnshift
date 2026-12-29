@@ -1,4 +1,4 @@
-// Starts a demo the way `just demo` does, once the app is built. The demo gets a folder for temporary
+// Starts a demo the way `just demo` does, of an app that is built already. The demo gets a folder for temporary
 // files, a home folder and a PATH of its own, so that a test can see what it touches.
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -28,10 +28,13 @@ export class Demo {
   output = "";
   #process: ChildProcess | undefined;
 
-  /** `address` is what Tailscale says is this computer's. Without it, Tailscale is not connected. */
-  constructor(address?: string) {
+  /**
+   * `address` is what Tailscale says is this computer's. Without it, Tailscale is not connected.
+   * Each of `programs` does nothing but fail.
+   */
+  constructor(address?: string, programs = PROGRAMS) {
     for (const folder of [this.home, this.temporary, this.#bin]) mkdirSync(folder);
-    for (const name of PROGRAMS) this.#standIn(name, "exit 1");
+    for (const name of programs) this.#standIn(name, "exit 1");
     this.#standIn("tailscale", address ? `echo ${address}` : "exit 1");
   }
 
@@ -68,9 +71,21 @@ export class Demo {
     };
   }
 
-  /** Returns the address that it prints. `root` is the project whose built app it shows. */
-  async start(root = resolve("."), env: NodeJS.ProcessEnv = {}): Promise<string> {
-    const demo = spawn(process.execPath, [join(root, "scripts/demo.ts")], {
+  /**
+   * Returns the address that it prints. `root` is the project whose built app it shows, and
+   * `command` what starts it.
+   */
+  async start(
+    root = resolve("."),
+    env: NodeJS.ProcessEnv = {},
+    command: [string, ...string[]] = [
+      process.execPath,
+      join(root, "scripts/demo.ts"),
+      `--built=${join(root, ".output")}`,
+    ],
+  ): Promise<string> {
+    const [program, ...args] = command;
+    const demo = spawn(program, args, {
       cwd: root,
       env: { ...this.env, ...env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -101,7 +116,8 @@ export class Demo {
   }
 
   async remove(): Promise<void> {
-    await this.stop();
+    // `just` hands this one on to the demo.
+    await this.stop("SIGTERM");
     rmSync(this.#root, { recursive: true, maxRetries: 5, retryDelay: 200 });
   }
 }

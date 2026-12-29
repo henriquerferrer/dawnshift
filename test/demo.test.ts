@@ -1,7 +1,15 @@
 // The demo as it runs, with a build of its own. What its runs go through is in scripted.test.ts, and
 // what it looks like on a phone in e2e/demo.spec.ts.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -17,7 +25,7 @@ import { answerQuestion, readWaiting } from "../src/core/questions.ts";
 import { openRun, readRun } from "../src/core/runs.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { PROJECT } from "../src/runner/stages/scripted.ts";
-import { build, copyProject } from "./build.ts";
+import { build, copyProject, gitEnv } from "./build.ts";
 
 const PATIENCE = { timeout: 60_000 };
 let copy: string;
@@ -37,8 +45,8 @@ afterAll(() => {
   if (copy) rmSync(copy, { recursive: true });
 });
 
-function newDemo(address?: string): Demo {
-  const demo = new Demo(address);
+function newDemo(address?: string, programs?: string[]): Demo {
+  const demo = new Demo(address, programs);
   demos.push(demo);
   return demo;
 }
@@ -230,6 +238,93 @@ test("a demo runs no other program, writes only in its two folders, and removes 
   expect(await demo.stop()).toBe(0);
   expect(demo.folders).toEqual([]);
 }, 180_000);
+
+test("just demo leaves the build that the ordinary app runs from as it is", async () => {
+  const owners = copyProject();
+  const app = new App(await freePort(), owners);
+  try {
+    cpSync("justfile", join(owners, "justfile"));
+    expect(build(owners).status).toBe(0);
+    await app.start();
+    // As a pull does while the app runs.
+    const page = join(owners, "src/app/auth/PairForm.tsx");
+    const text = readFileSync(page, "utf8");
+    expect(text).toContain("Pair this device");
+    writeFileSync(page, text.replace("Pair this device", "Pair this newer device"));
+    const before = filesOf(owners);
+
+    // The build needs git.
+    const demo = newDemo(undefined, []);
+    const url = await demo.start(owners, gitEnv(), ["just", "demo"]);
+    expect(await (await fetch(`${url}/pair`)).text()).toContain("Pair this newer device");
+    expect(filesOf(owners)).toEqual(before);
+    // The first page that the ordinary app is asked for, with its script.
+    const html = await (await fetch(`${app.url}/pair`)).text();
+    expect(html).toContain("Pair this device");
+    const script = /\/assets\/[\w-]+\.js/.exec(html)?.[0];
+    expect((await fetch(`${app.url}${script}`)).status).toBe(200);
+
+    expect(demo.folders).toHaveLength(2);
+    await demo.stop("SIGTERM");
+    expect(demo.folders).toEqual([]);
+    expect(filesOf(owners)).toEqual(before);
+    expect(readdirSync(demo.home)).toEqual([]);
+  } finally {
+    await app.kill();
+    rmSync(app.dataDir, { recursive: true });
+    rmSync(owners, { recursive: true });
+  }
+}, 90_000);
+
+test("a demo whose app cannot be built says so, and leaves no folder", async () => {
+  // Its git does not work, and the build needs that.
+  const demo = newDemo();
+  const command = [process.execPath, "scripts/demo.ts"] as [string, string];
+  await expect(demo.start(copy, {}, command)).rejects.toThrow("could not be built");
+  expect(await demo.stop()).toBe(1);
+  expect(demo.folders).toEqual([]);
+}, 60_000);
+
+test("a demo that is stopped while it builds the app leaves no folder", async () => {
+  const demo = newDemo(undefined, []);
+  const command = [process.execPath, "scripts/demo.ts"] as [string, string];
+  const started = demo.start(copy, gitEnv(), command).catch(() => "stopped");
+  await expect.poll(() => demo.folders.length, PATIENCE).toBe(2);
+  expect(await demo.stop("SIGTERM")).toBe(0);
+  expect(await started).toBe("stopped");
+  expect(demo.folders).toEqual([]);
+}, 60_000);
+
+/** Tries, in each of the two programs of a demo, what these may not do, and prints how that went. */
+const TRY = `
+  import { spawnSync } from "node:child_process";
+  import { writeFileSync } from "node:fs";
+  const program = process.argv[2];
+  const tries = {
+    write: () => writeFileSync(process.env.HOME + "/tried", ""),
+    run: () => { const { error } = spawnSync("git"); if (error) throw error; },
+  };
+  if (program === "app" || program === "runner") {
+    for (const [what, go] of Object.entries(tries)) {
+      let how = "it can";
+      try { go(); } catch (error) { how = error.code; }
+      console.error("<" + program + " " + what + ": " + how + ">");
+    }
+  }`;
+
+test("the programs of a demo cannot run a program or write in another folder", async () => {
+  const demo = newDemo();
+  const load = `--import=data:text/javascript,${encodeURIComponent(TRY)}`;
+  await demo.start(copy, { NODE_OPTIONS: load });
+  expect(demo.output.match(/<.*>/g)?.sort()).toEqual([
+    "<app run: ERR_ACCESS_DENIED>",
+    "<app write: ERR_ACCESS_DENIED>",
+    "<runner run: ERR_ACCESS_DENIED>",
+    "<runner write: ERR_ACCESS_DENIED>",
+  ]);
+  expect(readdirSync(demo.home)).toEqual([]);
+  expect(demo.calls.filter((call) => !call.startsWith("tailscale "))).toEqual([]);
+}, 60_000);
 
 function answerFirst(db: Db): void {
   const [question] = readWaiting(db).questions;

@@ -1,11 +1,14 @@
 // Runs the built app (`just build` first) on 127.0.0.1 and the port from the settings.
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Mode, openDb } from "../src/core/db/open.ts";
 import { createDataDir, databasePath, readSettings } from "../src/core/settings.ts";
 
 const LOCAL = "127.0.0.1";
+const BUILT = fileURLToPath(new URL("../.output", import.meta.url));
 
-/** Becomes the app. `host` is the address that a demo listens on, and counts for nothing else. */
-export async function startApp(mode: Mode, host = LOCAL): Promise<void> {
+/** Becomes the app. A demo has an address of its own to listen on, and says where its build is. */
+export async function startApp(mode: Mode, host = LOCAL, built = BUILT): Promise<void> {
   const dir = createDataDir();
   const { port } = readSettings(dir);
 
@@ -27,7 +30,7 @@ export async function startApp(mode: Mode, host = LOCAL): Promise<void> {
     delete process.env[name];
   }
 
-  await import(new URL("../.output/server/index.mjs", import.meta.url).href);
+  await import(pathToFileURL(join(built, "server/index.mjs")).href);
 }
 
 if (import.meta.main) await startApp("normal");

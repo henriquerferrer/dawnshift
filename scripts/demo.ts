@@ -1,12 +1,14 @@
 // Shows Dawnshift with a made-up project whose runs follow a script. Started by `just demo`. Nothing
-// real is touched: the data is in two temporary folders, which go when the demo stops. The app and the
-// runner of a demo may not start a program, and Node lets them write files in those folders alone.
-import { type ChildProcess, fork } from "node:child_process";
+// real is touched: the data and a build of the app are in two temporary folders, which go when the demo
+// stops. The app and the runner of a demo may not start a program, and Node lets them write files in
+// those folders alone. With `--built=<folder>` it shows the app that was built there.
+import { type ChildProcess, fork, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openDb } from "../src/core/db/open.ts";
 import { createPairingCode, pairDevice } from "../src/core/devices.ts";
 import { projectsPath } from "../src/core/project.ts";
@@ -22,9 +24,10 @@ const PAUSE = 2500;
 /** How long the two programs have to start, in milliseconds. */
 const PATIENCE = 60_000;
 const LOCAL = "127.0.0.1";
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** Starts both programs, and returns once the demo was stopped. */
-async function demo(): Promise<void> {
+/** Starts both programs, and returns once the demo was stopped. `built` is a build to show. */
+async function demo(built?: string): Promise<void> {
   const ended = Promise.withResolvers<string | undefined>();
   // Before there is anything to clean up. The rest is over when one of these comes.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
@@ -37,9 +40,18 @@ async function demo(): Promise<void> {
   const programs: ChildProcess[] = [];
   let problem: string | undefined;
   try {
+    const app = built ?? join(data, "build");
+    if (!built) {
+      const build = startBuild(app);
+      programs.push(build);
+      const end = once(build, "exit").then(([code]) => code === 0);
+      const isBuilt = await Promise.race([ended.promise, end]);
+      if (isBuilt === undefined) return;
+      if (!isBuilt) throw new Error("The app of the demo could not be built.");
+    }
     const { host, port } = await freeAddress();
     fill(data, { port, workDir: work });
-    for (const args of [["app", host], ["runner"]]) {
+    for (const args of [["app", host, app], ["runner"]]) {
       const program = start(args, folders);
       program.on("exit", () => ended.resolve(`The ${args[0]} of the demo has ended.`));
       programs.push(program);
@@ -63,6 +75,17 @@ async function demo(): Promise<void> {
     }
   }
   if (problem) throw new Error(problem);
+}
+
+/** Builds the app into `folder`, and not where the owner's own app may be running from. */
+function startBuild(folder: string): ChildProcess {
+  const vite = join(ROOT, "node_modules/vite/bin/vite.js");
+  return spawn(process.execPath, [vite, "build"], {
+    cwd: ROOT,
+    // Node's cache would be one more folder, and would stay.
+    env: { ...process.env, DAWNSHIFT_BUILD_DIR: folder, NODE_DISABLE_COMPILE_CACHE: "1" },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
 }
 
 /** A free port on the address that Tailscale gives this computer, else on 127.0.0.1. */
@@ -140,9 +163,9 @@ async function untilReady(url: string, dir: string): Promise<string> {
 }
 
 /** One of the two programs. It ends when the demo that started it is gone. */
-async function run(program: string, host: string | undefined): Promise<void> {
+async function run(program: string, host?: string, built?: string): Promise<void> {
   process.on("disconnect", () => process.exit());
-  if (program === "app") return startApp("demo", host);
+  if (program === "app") return startApp("demo", host, built);
   if (program !== "runner") throw new Error(`a demo has no program ${program}`);
   const dir = createDataDir();
   const db = openRunner(dir, "demo");
@@ -150,10 +173,11 @@ async function run(program: string, host: string | undefined): Promise<void> {
 }
 
 try {
-  const [program, host] = process.argv.slice(2);
-  if (program !== undefined) await run(program, host);
+  const [program, ...rest] = process.argv.slice(2);
+  const built = program?.startsWith("--built=") ? program.slice("--built=".length) : undefined;
+  if (program !== undefined && !built) await run(program, ...rest);
   else {
-    await demo();
+    await demo(built);
     process.exit();
   }
 } catch (error) {
