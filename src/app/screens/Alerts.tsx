@@ -47,7 +47,7 @@ export function Alerts() {
   const state = stateOf(browser, saved);
   if (said && !fits(said, state)) setSaid(undefined);
 
-  /** `change` returns what to say. What it throws is said too, and has left the state as it was. */
+  /** `change` returns what to say. What it throws is said too, for as long as the state is as it was. */
   async function press(change: () => Promise<Said>) {
     if (changing) return;
     setChanging(true);
