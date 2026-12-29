@@ -120,4 +120,5 @@ const dismissal = ({ finding, reason }: Dismissal) =>
 // An agent wrote the question. Its lines are indented, so that none looks like the owner's answer.
 const answered = ({ question, answer }: Inputs["builder"]["answers"][number]) =>
   `Question: ${indented(question)}\nAnswer: ${indented(answer)}`;
-const indented = (text: string) => text.replace(/\r\n|[\n\r\u2028\u2029]/g, "\n  ");
+/** The text with each line but its first set in. */
+export const indented = (text: string) => text.replace(/\r\n|[\n\r\u2028\u2029]/g, "\n  ");

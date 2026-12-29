@@ -62,13 +62,15 @@ const byAgent: StageRunner = async (run, ctx) => {
 };
 
 /** What a new runner on the same data folder has. */
-function newEngine(): Engine {
+function newEngine(
+  review: StageRunner = async () => ({ kind: "findings", findings: ["a name is wrong"] }),
+): Engine {
   const never: StageRunner = () => new Promise(() => {});
   return new Engine(
     db,
     {
       build: byAgent,
-      review: async () => ({ kind: "findings", findings: ["a name is wrong"] }),
+      review,
       fix: byAgent,
       publish: never,
       checks: never,
@@ -248,6 +250,23 @@ test("a stage has the latest answer in each of its tries, and the next stage doe
     undefined,
     ["toolu_1", "Coffee"],
     undefined,
+  ]);
+});
+
+test("a stage can read each answer of the run that was sent, the oldest first", async () => {
+  await start(asks(TEA), asks(MILK, "toolu_2"), finishes);
+  let answers: unknown;
+  engine = newEngine((_, ctx) => {
+    answers = ctx.answers();
+    return new Promise(() => {});
+  });
+  answerQuestion(db, { id: 1, option: "Tea" });
+  await lookAfter(10);
+  answerQuestion(db, { id: 2, text: "No,\nthanks" });
+  await lookAfter(10);
+  expect(answers).toEqual([
+    { question: "Tea or coffee?", answer: "Tea" },
+    { question: "Milk?", answer: "No,\nthanks" },
   ]);
 });
 

@@ -13,7 +13,7 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { clock } from "../../core/clock.ts";
-import { git, withFreshCheckout } from "./checkout.ts";
+import { asOnDisk, git, withFreshCheckout } from "./checkout.ts";
 import { Fixture, gitIn, put } from "./fixture.ts";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -242,4 +242,15 @@ describe("the sign of life of a merge driver", () => {
     await fresh(() => {});
     expect(now - start).toBeGreaterThan(5 * 60_000);
   });
+});
+
+test.each([
+  ["capitals", "README", "readme"],
+  ["an accent as a letter of its own", "caf\u00e9", "cafe\u0301"],
+  ["an old long s", ".v\u017fcode", ".vscode"],
+  ["a sharp s, small and capital", "stra\u00dfe", "STRA\u1e9eE"],
+  ["a sharp s as two letters", "stra\u00dfe", "STRASSE"],
+  ["a letter that has no capital of its own", "\u0390", "\u0399\u0308\u0301"],
+])("names that differ by %s are one on a Mac's disk", (_, one, other) => {
+  expect(asOnDisk(one)).toBe(asOnDisk(other));
 });

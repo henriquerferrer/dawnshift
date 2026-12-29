@@ -220,6 +220,15 @@ test("each finding that the fixer dismissed is an event with its reason", () => 
   ]);
 });
 
+test("what the fixer dismissed next to nothing_to_fix is kept as well", () => {
+  const dismissed = [{ finding: "a name is wrong", reason: "the project uses it" }];
+  const outcome = { ...OUTCOMES.nothing_to_fix, dismissed } as const;
+  expect(next(run({ stage: "fix" }), outcome, facts).events).toEqual([
+    { kind: "dismissed", text: "a name is wrong", detail: "the project uses it" },
+    { kind: "nothing_to_fix", text: expect.any(String), detail: "the network was down" },
+  ]);
+});
+
 const resumes: [Status, Why][] = [
   ["waiting_answer", "answer"],
   ["waiting_usage", "usage_reset"],

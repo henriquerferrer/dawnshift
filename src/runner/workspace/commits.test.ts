@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +16,16 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gitIn, put } from "../projects/fixture.ts";
-import { type Inside, SIZE_LIMIT, sendIn, takeOut } from "./commits.ts";
+import {
+  type Command,
+  checkedOut,
+  type Inside,
+  Refused,
+  SIZE_LIMIT,
+  sendIn,
+  takeOut,
+  uncommitted,
+} from "./commits.ts";
 import { aRun, merged, stopped, WorkFixture } from "./fixture.ts";
 import { createReview, createWorkspace, keptBundle, removeWorkspace } from "./folders.ts";
 
@@ -130,11 +140,290 @@ test("a commit that Dawnshift added to the run's branch reaches the builder", as
   gitIn(other, "commit", "--quiet", "--message", "by Dawnshift");
   gitIn(other, "push", "--quiet", "origin", BRANCH);
   const added = tip();
-  put(repo, { "new.txt": "not committed\n" });
 
   expect(await send()).toBe(added);
   expect(gitIn(repo, "rev-parse", "HEAD")).toBe(added);
-  expect(gitIn(repo, "status", "--short")).toBe("?? new.txt");
+  expect(gitIn(repo, "status", "--short")).toBe("");
+});
+
+/** Two commits that were taken out. The last one changes `a.txt` and adds `b.txt`. */
+async function twoCommits(): Promise<void> {
+  await send();
+  fixture.build({ "a.txt": "one\n" });
+  fixture.build({ "a.txt": "two\n", "b.txt": "two\n" });
+  await take();
+}
+
+/** The branches of the clone, what is checked out, what is not committed, and the files. */
+const inClone = () => [
+  gitIn(repo, "for-each-ref", "refs/heads"),
+  readFileSync(join(repo, ".git/HEAD"), "utf8"),
+  gitIn(repo, "status", "--porcelain", "--untracked-files=all"),
+  ...["a.txt", "b.txt", "other.txt"].map((name) => {
+    const path = join(repo, name);
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
+  }),
+];
+
+const goBack = () => gitIn(repo, "reset", "--quiet", "--hard", "HEAD~1");
+/** Runs a git command that stops halfway. */
+const stops = (...args: string[]) => expect(() => gitIn(repo, ...args)).toThrow();
+/** Goes back, with a commit on the branch `side` that changes `a.txt` in another way. */
+function withSide(): void {
+  goBack();
+  gitIn(repo, "checkout", "--quiet", "-b", "side", "HEAD~1");
+  fixture.build({ "a.txt": "side\n" });
+  gitIn(repo, "checkout", "--quiet", BRANCH);
+}
+
+test.each<[string, () => unknown]>([
+  ["changes that are staged", () => gitIn(repo, "reset", "--quiet", "--soft", "HEAD~1")],
+  ["changes that are not staged", () => gitIn(repo, "reset", "--quiet", "HEAD~1")],
+  [
+    "a new file that is in the commit too",
+    () => {
+      goBack();
+      put(repo, { "b.txt": "mine\n" });
+    },
+  ],
+  [
+    "a new file of another name",
+    () => {
+      goBack();
+      put(repo, { "other.txt": "mine\n" });
+    },
+  ],
+  [
+    "new files that its settings hide",
+    () => {
+      goBack();
+      gitIn(repo, "config", "status.showUntrackedFiles", "no");
+      put(repo, { "b.txt": "mine\n" });
+    },
+  ],
+  [
+    "a new file that it ignores",
+    () => {
+      goBack();
+      put(repo, { ".git/info/exclude": "b.txt\n", "b.txt": "mine\n" });
+    },
+  ],
+  [
+    "a change that git was told to overlook",
+    () => {
+      goBack();
+      gitIn(repo, "update-index", "--assume-unchanged", "a.txt");
+      put(repo, { "a.txt": "mine\n" });
+    },
+  ],
+  [
+    "such a change and another branch checked out",
+    () => {
+      goBack();
+      gitIn(repo, "checkout", "--quiet", "-b", "side");
+      gitIn(repo, "update-index", "--assume-unchanged", "a.txt");
+      put(repo, { "a.txt": "mine\n" });
+    },
+  ],
+  [
+    "a merge that has a conflict",
+    () => {
+      withSide();
+      stops("merge", "side");
+    },
+  ],
+  [
+    "a merge that is only not committed",
+    () => {
+      withSide();
+      gitIn(repo, "merge", "--quiet", "--no-commit", "--strategy=ours", "side");
+    },
+  ],
+  [
+    "a rebase that has a conflict",
+    () => {
+      withSide();
+      stops("rebase", "side");
+    },
+  ],
+  [
+    "a rebase that waits for a commit to be changed",
+    () => {
+      goBack();
+      gitIn(repo, "-c", "sequence.editor=sed -i.old s/^pick/edit/", "rebase", "-i", "HEAD~1");
+    },
+  ],
+  [
+    "a commit that is taken over and has a conflict",
+    () => {
+      withSide();
+      stops("cherry-pick", "side");
+    },
+  ],
+  [
+    "the branch in another folder",
+    () => {
+      goBack();
+      gitIn(repo, "checkout", "--quiet", "-b", "side");
+      gitIn(repo, "worktree", "add", "--quiet", "../tree", BRANCH);
+    },
+  ],
+])("a branch that is behind, with %s, is left as it is, and is refused", async (_, leave) => {
+  await twoCommits();
+  leave();
+  const left = inClone();
+  await send();
+  expect(inClone()).toEqual(left);
+  await expect(take()).rejects.toThrow("history was rewritten");
+  await expect(take()).rejects.toBeInstanceOf(Refused);
+});
+
+test.each<[string, () => unknown]>([
+  ["no commit any more", () => gitIn(repo, "update-ref", "-d", "HEAD")],
+  [
+    "a new branch without a commit",
+    () => {
+      gitIn(repo, "checkout", "--quiet", "--orphan", "new");
+      gitIn(repo, "branch", "--quiet", "-D", BRANCH);
+    },
+  ],
+  [
+    "a new repository",
+    () => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      gitIn(repo, "init", "--quiet");
+    },
+  ],
+])("changes in a clone with %s are kept, and it is refused", async (_, leave) => {
+  await twoCommits();
+  leave();
+  put(repo, { "a.txt": "mine\n" });
+  const left = inClone();
+  await send();
+  expect(inClone()).toEqual(left);
+  await expect(take()).rejects.toThrow(`there is no branch ${BRANCH}`);
+});
+
+test("a clone that was emptied is made again", async () => {
+  await twoCommits();
+  rmSync(repo, { recursive: true });
+  const commit = await send();
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(repo, "status", "--short")).toBe("");
+});
+
+test.each<[string, () => unknown]>([
+  ["its branch checked out", () => {}],
+  ["another branch checked out", () => gitIn(repo, "checkout", "--quiet", "-b", "side")],
+  ["no branch checked out", () => gitIn(repo, "checkout", "--quiet", "--detach")],
+  [
+    "programs of the project that fail",
+    () => {
+      gitIn(repo, "checkout", "--quiet", "-b", "side");
+      for (const name of ["post-checkout", "post-merge"]) {
+        put(repo, { [`.git/hooks/${name}`]: "#!/bin/sh\nexit 1\n" });
+        chmodSync(join(repo, ".git/hooks", name), 0o755);
+      }
+    },
+  ],
+  [
+    "a program that refuses each change of a branch",
+    () => {
+      put(repo, { ".git/hooks/reference-transaction": "#!/bin/sh\nexit 1\n" });
+      chmodSync(join(repo, ".git/hooks/reference-transaction"), 0o755);
+    },
+  ],
+])("a clone that is behind with all committed, and %s, is brought up to date", async (_, leave) => {
+  await twoCommits();
+  goBack();
+  leave();
+  const commit = await send();
+  expect(gitIn(repo, "symbolic-ref", "HEAD")).toBe(REF);
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(repo, "status", "--short")).toBe("");
+  expect(readFileSync(join(repo, "b.txt"), "utf8")).toBe("two\n");
+});
+
+test.each(["refs/remotes/origin/dawnshift", `refs/remotes/origin/${BRANCH}/more`])(
+  "%s in the clone is not in the way of what is sent",
+  async (ref) => {
+    await twoCommits();
+    gitIn(repo, "update-ref", "-d", `refs/remotes/origin/${BRANCH}`);
+    gitIn(repo, "update-ref", ref, "HEAD");
+    const commit = await send();
+    expect(gitIn(repo, "rev-parse", `refs/remotes/origin/${BRANCH}`)).toBe(commit);
+  },
+);
+
+const breaksSettings = () => put(repo, { ".git/config": "[core\n" });
+
+test.each<[string, () => unknown]>([
+  ["broken settings", breaksSettings],
+  ["broken settings in its home", () => put(fixture.in("build/home"), { ".gitconfig": "[core\n" })],
+  ["a broken HEAD", () => put(repo, { ".git/HEAD": "nothing\n" })],
+  [
+    "a branch whose commit is not there",
+    () => put(repo, { ".git/refs/heads/other": `${"1".repeat(40)}\n` }),
+  ],
+  [
+    "a .git that leads nowhere",
+    () => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      put(repo, { ".git": "gitdir: ../nowhere\n" });
+    },
+  ],
+])("a clone that git cannot read, with %s, is left to the agent", async (_, breakIt) => {
+  await twoCommits();
+  put(repo, { "a.txt": "mine\n" });
+  breakIt();
+  expect(await send()).toBe(tip());
+  expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("mine\n");
+  expect(readdirSync(fixture.in("build")).sort()).toEqual(["begun", "cache", "home", "repo"]);
+});
+
+test("a clone that git cannot read is refused with what git says", async () => {
+  await twoCommits();
+  breaksSettings();
+  for (const look of [take, () => uncommitted(aRun(), fixture.inside)]) {
+    const refusal = await look().catch((error) => error);
+    expect(refusal).toBeInstanceOf(Refused);
+    expect(refusal.message).toContain("bad config line 1");
+  }
+  await expect(checkedOut(aRun(), fixture.inside)).rejects.toBeInstanceOf(Refused);
+});
+
+test("a branch whose files are not there is refused", async () => {
+  await twoCommits();
+  const blob = gitIn(repo, "rev-parse", "HEAD:a.txt");
+  rmSync(join(repo, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+  await expect(take()).rejects.toBeInstanceOf(Refused);
+});
+
+test("what this computer fails to do is not blamed on the clone", async () => {
+  await twoCommits();
+  fixture.commit({ "owner.txt": "by the owner\n" });
+  const damaged: Inside = (run, command) => {
+    truncateSync(fixture.in("in/run.bundle"), 200);
+    return fixture.inside(run, command);
+  };
+  await expect(sendIn(fixture.dir, aRun(), damaged)).rejects.toThrow("git in the workspace");
+
+  rmSync(fixture.in("out/run.bundle"), { force: true });
+  chmodSync(fixture.in("out"), 0o500);
+  const error = await take().catch((error) => error);
+  chmodSync(fixture.in("out"), 0o700);
+  expect(error.message).toContain("git in the workspace");
+  expect(error).not.toBeInstanceOf(Refused);
+});
+
+test("what the builder has not committed is told, though its settings hide it", async () => {
+  await send();
+  const left = () => uncommitted(aRun(), fixture.inside);
+  expect(await left()).toEqual([]);
+  gitIn(repo, "config", "status.showUntrackedFiles", "no");
+  put(repo, { "README.md": "changed\n", "new/a.txt": "one\n", "new/b.txt": "two\n" });
+  expect(await left()).toEqual([" M README.md", "?? new/a.txt", "?? new/b.txt"]);
+  await expect(uncommitted(aRun(), () => spawn("false"))).rejects.toThrow("git in the workspace");
 });
 
 test("a first checkout that was cut short is done again", async () => {
@@ -279,6 +568,36 @@ test("a commit that git itself would refuse to send is refused", async () => {
   const before = tip();
   await expect(take()).rejects.toThrow(".git");
   expect(tip()).toBe(before);
+  // So that the agent is told.
+  await expect(take()).rejects.toBeInstanceOf(Refused);
+});
+
+test("a branch that the builder renamed is refused, and is left to the builder to put right", async () => {
+  await send();
+  const commit = fixture.build({ "a.txt": "one\n" });
+  gitIn(repo, "branch", "--move", "feat/x");
+  put(repo, { "new.txt": "not committed\n" });
+  const refusal = await take().catch((error) => error);
+  expect(refusal).toBeInstanceOf(Refused);
+  expect(refusal.message).toContain(`there is no branch ${BRANCH}`);
+
+  await send();
+  expect(gitIn(repo, "symbolic-ref", "HEAD")).toBe("refs/heads/feat/x");
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(repo, "status", "--short")).toBe("?? new.txt");
+  gitIn(repo, "branch", "--move", BRANCH);
+  expect(await take()).toBe(commit);
+});
+
+test("the branch that is checked out is told, or that there is none", async () => {
+  await send();
+  const now = () => checkedOut(aRun(), fixture.inside);
+  expect(await now()).toBe(BRANCH);
+  gitIn(repo, "checkout", "--quiet", "-b", "feat/x");
+  expect(await now()).toBe("feat/x");
+  gitIn(repo, "checkout", "--quiet", "--detach");
+  expect(await now()).toBe("");
+  await expect(checkedOut(aRun(), () => spawn("false"))).rejects.toThrow("git in the workspace");
 });
 
 test("a branch that lost the commits taken out before is refused: history was rewritten", async () => {
@@ -371,6 +690,9 @@ test("nothing in `repo` is run or opened, except inside", async () => {
   await sendIn(fixture.dir, aRun(), inside);
   await takeOut(fixture.dir, aRun(), inside);
   await sendIn(fixture.dir, aRun(), inside, createReview(fixture.dir, aRun()));
+  // The agent's own git runs them, there.
+  const args: Command["args"] = ["git", "-C", "repo", "update-ref", "refs/heads/another", "HEAD"];
+  await once(inside(aRun(), { folder: "build", args }), "close");
   expect(ran(), "the plants work").toContain("yes reference-transaction");
   await removeWorkspace(fixture.dir, stopped());
   expect(ran().filter((line) => !line.startsWith("yes "))).toEqual([]);

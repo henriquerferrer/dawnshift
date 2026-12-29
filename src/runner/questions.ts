@@ -85,3 +85,13 @@ export function latestAnswer(db: Db, { id, stage }: Run): Answer | undefined {
     }
   );
 }
+
+/** What the owner has answered in the run, as far as it was sent, oldest first. */
+export function sentAnswers(db: Db, runId: number): { question: string; answer: string }[] {
+  return db
+    .prepare<[number], { question: string; answer: string }>(
+      `SELECT prompt AS question, answer FROM questions
+       WHERE run_id = ? AND sent_at IS NOT NULL ORDER BY id`,
+    )
+    .all(runId);
+}
