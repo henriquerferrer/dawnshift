@@ -206,6 +206,21 @@ test("an update that could not be undone, because the copy that runs was changed
     await mac.run("/", "launchctl", "bootstrap", domain, plist);
   }
   await bothRun(good);
+
+  // Or when it is changed during the build.
+  const before = installed();
+  const builds = () => mac.calls.filter((call) => call === "just build").length;
+  const earlier = builds();
+  const updating = update();
+  await expect.poll(builds, { timeout: PATIENCE }).toBeGreaterThan(earlier);
+  gitIn(copy, "checkout", "--quiet", now as string);
+  const late = await updating;
+  expect(late.status).toBe(1);
+  expect(late.output).toContain(`git checkout ${old}`);
+  expect(late.output).toContain("nothing that runs was changed");
+  expect(installed()).toEqual(before);
+  gitIn(copy, "checkout", "--quiet", old as string);
+
   release({
     "test/scripted-run.worker.ts": runner,
     "src/core/db/migrations/index.ts": migrations,
