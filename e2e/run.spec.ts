@@ -667,6 +667,64 @@ test("/runs without a run leads on to the first one when it starts", async ({ ap
   await expect(page).toHaveURL(`${app.url}/waiting`);
 });
 
+/**
+ * Presses Project on the empty /runs, and has the first run start while the next screen is still being
+ * read. Returns, once /runs has heard of the run, what lets that read end.
+ */
+async function startWhileLeavingRuns(app: App, db: Db, page: Page): Promise<() => void> {
+  await page.clock.install();
+  await open(app, page, "/runs");
+  await expect(main(page)).toContainText("No runs yet.");
+  let release = () => {};
+  const released = new Promise<void>((done) => {
+    release = done;
+  });
+  let held = 0;
+  await page.route(FUNCTIONS, async (route) => {
+    // The first read is the one of the next screen. Those that the run brings about go through.
+    if (held++ === 0) await released;
+    await route.fallback();
+  });
+  // The page's clock stands still, or "Loading" would take the place of /runs.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  await page.getByRole("link", { name: "Project", exact: true }).click();
+  await expect.poll(() => held).toBe(1);
+  addRun(db);
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(20);
+      return main(page).getByText("No runs yet.").count();
+    })
+    .toBe(0);
+  return release;
+}
+
+test("a first run that starts while the owner is leaving /runs does not bring them to it", async ({
+  app,
+  db,
+  page,
+}) => {
+  const release = await startWhileLeavingRuns(app, db, page);
+  release();
+  await page.clock.resume();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Project");
+  await page.waitForTimeout(1000);
+  await expect(page).toHaveURL(`${app.url}/projects/caduceus`);
+});
+
+test("/runs leads on to a first run that started while the owner was leaving, if they come back", async ({
+  app,
+  db,
+  page,
+}) => {
+  const release = await startWhileLeavingRuns(app, db, page);
+  await page.getByRole("link", { name: "Runs" }).click();
+  await page.clock.resume();
+  await expect(page).toHaveURL(`${app.url}/runs/1`);
+  await expect(status(page)).toContainText("Running");
+  release();
+});
+
 test("/runs that leads on while the owner is in another tab keeps the focus on something visible", async ({
   app,
   db,

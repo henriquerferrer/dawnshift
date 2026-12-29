@@ -1,5 +1,5 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Link, Navigate, useHydrated } from "@tanstack/react-router";
+import { Link, Navigate, useHydrated, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useId, useRef, useState } from "react";
 import type { EventKind, Stage, Status } from "../../core/contract.ts";
 import type { RunEvent } from "../../core/runs.ts";
@@ -31,9 +31,11 @@ export function NoRun() {
   return <EmptyState action={<ToProject />}>There is no run at this address.</EmptyState>;
 }
 
-/** Leads on to the first run when it starts. */
+/** Leads on to the first run when it starts, unless the owner is on the way to another screen. */
 export function NoRuns() {
   const { data: id, isError, refetch } = useSuspenseQuery(runToShowQuery);
+  // This screen stays while the next one is read. The router's address is the next one by then.
+  const isHere = useLocation({ select: ({ pathname }) => pathname === "/runs" });
   const part = useRef<HTMLDivElement>(null);
   const focus = useKeptFocus(part, () => null);
   return (
@@ -44,7 +46,7 @@ export function NoRuns() {
       {id === null ? (
         <EmptyState action={<ToProject />}>No runs yet.</EmptyState>
       ) : (
-        <Navigate to="/runs/$id" params={{ id: String(id) }} replace />
+        isHere && <Navigate to="/runs/$id" params={{ id: String(id) }} replace />
       )}
     </div>
   );
