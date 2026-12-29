@@ -5,7 +5,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { nitro } from "nitro/vite";
-import { defineConfig, type Plugin } from "vite";
+import { build, defineConfig, type Plugin } from "vite";
 import { createDataDir, readSettings } from "./src/core/settings.ts";
 import { version } from "./src/runner/version.ts";
 
@@ -32,6 +32,40 @@ const listServerFunctions: Plugin = {
   },
 };
 
+/** The service worker as one script without imports, which is what each browser takes. */
+async function buildServiceWorker(): Promise<string> {
+  const entry = join(import.meta.dirname, "src/app/sw.ts");
+  const built = await build({
+    configFile: false,
+    publicDir: false,
+    logLevel: "warn",
+    build: { write: false, lib: { entry, formats: ["iife"], name: "sw" } },
+  });
+  const [chunk] = [built].flat().flatMap((result) => ("output" in result ? result.output : []));
+  if (chunk?.type !== "chunk") throw new Error("the service worker was not built");
+  return chunk.code;
+}
+
+/**
+ * Serves it from the root address, so that it is in charge of every page. It is built apart from
+ * the app: Start refuses a second entry in the app's own build.
+ */
+const serviceWorker: Plugin = {
+  name: "service-worker",
+  configureServer({ middlewares }) {
+    middlewares.use("/sw.js", (_, response, next) => {
+      buildServiceWorker().then((code) => {
+        response.setHeader("Content-Type", "text/javascript");
+        response.end(code);
+      }, next);
+    });
+  },
+  async generateBundle() {
+    if (this.environment.name !== "client") return;
+    this.emitFile({ type: "asset", fileName: "sw.js", source: await buildServiceWorker() });
+  },
+};
+
 export default defineConfig(({ command }) => {
   // Nitro's plugin prefers an inherited PORT over the port from the settings below.
   if (command === "serve") delete process.env.PORT;
@@ -53,6 +87,7 @@ export default defineConfig(({ command }) => {
       nitro({ preset: "node-server" }),
       viteReact(),
       tailwindcss(),
+      serviceWorker,
       listServerFunctions,
     ],
   };

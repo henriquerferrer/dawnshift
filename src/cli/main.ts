@@ -1,4 +1,7 @@
 // The `dawnshift` command, for the owner at the computer that Dawnshift runs on.
+import { setTimeout as pause } from "node:timers/promises";
+import { z } from "zod";
+import { readAnswer, sendCommand, settleCommand } from "../core/commands.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { createPairingCode, listDevices, removeDevice } from "../core/devices.ts";
 import { createDataDir, databasePath, readSettings } from "../core/settings.ts";
@@ -6,7 +9,11 @@ import { createDataDir, databasePath, readSettings } from "../core/settings.ts";
 const USAGE = `Usage:
   dawnshift pair                 lets a new device in: prints an address and a code
   dawnshift devices              lists the paired devices
-  dawnshift devices remove <id>  refuses a device from now on`;
+  dawnshift devices remove <id>  refuses a device from now on
+  dawnshift test-alert           sends a test alert to each device that gets alerts`;
+
+/** How long the runner has to take a command, in milliseconds. */
+const PATIENCE = 15_000;
 
 const dir = createDataDir();
 
@@ -57,10 +64,34 @@ function remove(id: string): void {
   else console.log(`Removed ${name}.`);
 }
 
+async function testAlert(): Promise<void> {
+  const db = openDb(databasePath(dir), "normal");
+  try {
+    const id = sendCommand(db, "test_alert");
+    const deadline = Date.now() + PATIENCE;
+    let end: ReturnType<typeof settleCommand>;
+    while (!end) {
+      // It has the command by then, and gives up on a push service sooner than this.
+      if (Date.now() > deadline + PATIENCE) {
+        return fail("The runner has not answered, so it is not known whether anything was sent.");
+      }
+      await pause(200);
+      end = Date.now() < deadline ? readAnswer(db, id) : settleCommand(db, id);
+    }
+    if (end === "withdrawn") return fail("The runner is not answering, so nothing was sent.");
+    if (!end.ok) return fail(`The test did not work: ${end.reason}`);
+    const { sent } = z.object({ sent: z.int() }).parse(end.result);
+    console.log(`Sent a test alert to ${sent} ${sent === 1 ? "device" : "devices"}.`);
+  } finally {
+    db.close();
+  }
+}
+
 const args = process.argv.slice(2);
 const [command, what, id = ""] = args;
 if (command === "pair" && args.length === 1) pair();
 else if (command === "devices" && args.length === 1) devices();
 else if (command === "devices" && what === "remove" && args.length === 3 && /^\d+$/.test(id)) {
   remove(id);
-} else fail(USAGE);
+} else if (command === "test-alert" && args.length === 1) await testAlert();
+else fail(USAGE);

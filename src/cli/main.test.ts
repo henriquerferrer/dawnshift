@@ -1,9 +1,13 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { openDb } from "../core/db/open.ts";
+import { saveSubscription, subscriptions } from "../core/alerts.ts";
+import { answerCommand, claimCommand } from "../core/commands.ts";
+import type { CommandAnswer } from "../core/contract.ts";
+import { type Db, openDb } from "../core/db/open.ts";
 import { listDevices, pairDevice } from "../core/devices.ts";
 import { databasePath } from "../core/settings.ts";
 
@@ -61,6 +65,12 @@ test("devices lists the paired devices, and remove revokes one", () => {
   const db = openDb(databasePath(dir), "normal");
   const [phone, laptop] = listDevices(db);
   if (!phone || !laptop) throw new Error("the devices are not there");
+  saveSubscription(db, phone.id, {
+    endpoint: "https://web.push.apple.com/phone",
+    keys: { p256dh: "p", auth: "a" },
+  });
+  const signals = db.prepare("SELECT topic, id FROM changes ORDER BY seq");
+  expect(signals.all()).toEqual([{ topic: "alerts", id: "1" }]);
 
   const { stdout } = dawnshift("devices");
   expect(stdout).toMatch(
@@ -73,8 +83,71 @@ test("devices lists the paired devices, and remove revokes one", () => {
     status: 0,
   });
   expect(listDevices(db)).toEqual([laptop]);
+  expect(subscriptions(db)).toEqual([]);
+  expect(signals.all()).toEqual([
+    { topic: "alerts", id: "1" },
+    { topic: "alerts", id: "1" },
+  ]);
   db.close();
   // Five processes, one after another.
+}, 60_000);
+
+/** Runs `dawnshift test-alert` with a stand-in for the runner that gives this answer. */
+async function testAlert(answer: CommandAnswer) {
+  const db: Db = openDb(databasePath(dir), "normal");
+  const command = spawn(process.execPath, [resolve("src/cli/main.ts"), "test-alert"], {
+    env: { ...process.env, DAWNSHIFT_DATA_DIR: dir },
+  });
+  let stdout = "";
+  let stderr = "";
+  command.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  command.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const ended = once(command, "close");
+  await expect
+    .poll(
+      () => {
+        const claimed = claimCommand(db);
+        if (claimed) answerCommand(db, claimed.id, answer);
+        return claimed;
+      },
+      { timeout: 15_000 },
+    )
+    .toMatchObject({ kind: "test_alert", payload: null });
+  await ended;
+  db.close();
+  return { stdout, stderr, status: command.exitCode };
+}
+
+test("test-alert has the runner send one, and says how many devices it went to", async () => {
+  expect(await testAlert({ ok: true, result: { sent: 1 } })).toEqual({
+    stdout: "Sent a test alert to 1 device.\n",
+    stderr: "",
+    status: 0,
+  });
+  expect(await testAlert({ ok: true, result: { sent: 2 } })).toMatchObject({
+    stdout: "Sent a test alert to 2 devices.\n",
+  });
+}, 60_000);
+
+test("test-alert says what went wrong", async () => {
+  expect(await testAlert({ ok: false, reason: "no device gets alerts yet" })).toEqual({
+    stdout: "",
+    stderr: "The test did not work: no device gets alerts yet\n",
+    status: 1,
+  });
+}, 60_000);
+
+test("test-alert gives up when the runner is off, and nothing is sent later", async () => {
+  const { stdout, stderr, status } = dawnshift("test-alert");
+  expect(stderr).toContain("The runner is not answering, so nothing was sent.");
+  expect([stdout, status]).toEqual(["", 1]);
+  const db = openDb(databasePath(dir), "normal");
+  expect(claimCommand(db)).toBeUndefined();
+  db.close();
 }, 60_000);
 
 test.each([
@@ -83,6 +156,7 @@ test.each([
   ["no command", [], "Usage"],
   ["an unknown command", ["dance"], "Usage"],
   ["something after the command", ["pair", "now"], "Usage"],
+  ["something after test-alert", ["test-alert", "now"], "Usage"],
 ])("refuses %s and says what is wrong", (_, args, problem) => {
   const { stdout, stderr, status } = dawnshift(...args);
   expect(stderr).toContain(problem);

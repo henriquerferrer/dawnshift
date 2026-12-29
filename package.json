@@ -18,6 +18,7 @@
     "@types/node": "^24.19.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "@vitejs/plugin-react": "^6.4.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
@@ -34,6 +35,7 @@
     "nitro": "3.0.26122300",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   },
   "pnpm": {

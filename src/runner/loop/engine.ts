@@ -6,6 +6,7 @@ import { type Db, write } from "../../core/db/open.ts";
 import { openRun, type Run, type RunEvent, readRun } from "../../core/runs.ts";
 import type { Answer } from "../agents/ask-hook.ts";
 import type { Fresh } from "../projects/refresh.ts";
+import { saveAlerts } from "../push/alerts.ts";
 import {
   closeQuestion,
   latestAnswer,
@@ -313,6 +314,7 @@ export class Engine {
       }
       const columns = Object.keys(before).map((column) => `${column} = @${column}`);
       this.#db.prepare(`UPDATE runs SET ${columns.join(", ")} WHERE id = @id`).run(change.run);
+      if (change.run.status !== before.status) saveAlerts(this.#db, change.run);
       this.#tell(id, before.stage, change.events);
       return change.run.ended_at !== null && change.run.status !== before.status;
     });

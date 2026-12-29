@@ -111,6 +111,27 @@ export type AnswerResult =
   | { ok: false; reason: "not_offered" | "closed" }
   | { ok: false; reason: "answered"; answer: string };
 
+/** Where a browser gets its alerts, as its `PushSubscription` writes itself down. */
+export const AlertSubscription = z.object({
+  endpoint: z.url({ protocol: /^https$/ }).max(1000),
+  /** A point on the curve P-256 and 16 random bytes, in base64url. */
+  keys: z.object({
+    p256dh: z.string().regex(/^B[\w-]{86}$/),
+    auth: z.string().regex(/^[\w-]{22}$/),
+  }),
+});
+export type AlertSubscription = z.infer<typeof AlertSubscription>;
+
+/** What the runner sends to a device, whose service worker shows it. */
+export type Alert = {
+  title: string;
+  body: string;
+  /** The screen it opens, as a path. */
+  url: string;
+  /** The device shows an alert in place of one with the same tag. */
+  tag: string;
+};
+
 /** What a device sends to be paired. */
 export const PairRequest = z.object({
   code: z.string().max(100),

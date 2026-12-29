@@ -7,7 +7,14 @@ import { join, resolve } from "node:path";
 /** A copy of what a build needs, in a new folder that the caller removes. */
 export function copyProject(): string {
   const copy = realpathSync(mkdtempSync(join(tmpdir(), "dawnshift-build-")));
-  for (const name of ["src", "scripts", "vite.config.ts", "package.json", "tsconfig.json"]) {
+  for (const name of [
+    "src",
+    "public",
+    "scripts",
+    "vite.config.ts",
+    "package.json",
+    "tsconfig.json",
+  ]) {
     cpSync(name, join(copy, name), { recursive: true });
   }
   symlinkSync(resolve("node_modules"), join(copy, "node_modules"));

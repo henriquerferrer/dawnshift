@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Dawnshift</title>
+  <rect width="512" height="512" fill="#0a0a0a" />
+  <g fill="none" stroke="#ffffff" stroke-width="28" stroke-linecap="round">
+    <path d="M112 328h288" />
+    <path d="M176 328a80 80 0 0 1 160 0" />
+    <path d="M256 152v44M131.5 203.5l31.1 31.1M380.5 203.5l-31.1 31.1" />
+  </g>
+</svg>
