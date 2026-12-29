@@ -36,7 +36,7 @@ const STATES: Record<string, readonly string[]> = {
     "Busy once pressed",
   ],
   Card: ["With content"],
-  ConfirmDialog: ["Closed, opens on press"],
+  ConfirmDialog: ["Closed, opens on press", "Busy"],
   EmptyState: ["With a sentence", "With an action"],
   ListRow: ["Plain", "Link", "Button", "Opens in place, closed", "Opens in place, open", "Long"],
   Notice: ["Information", "Done, with an action", "Needs you, with an action"],

@@ -3,8 +3,9 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
-import { pairedDevice } from "../e2e/seed.ts";
+import { addRun, pairedDevice } from "../e2e/seed.ts";
 import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
+import { sendCommand } from "../src/core/commands.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode } from "../src/core/devices.ts";
 import { databasePath } from "../src/core/settings.ts";
@@ -34,9 +35,13 @@ afterAll(async () => {
 });
 
 /** Calls a server function as a page of the app does. */
-function call(name: string, init: RequestInit & { headers?: Record<string, string> } = {}) {
+function call(
+  name: string,
+  init: RequestInit & { headers?: Record<string, string> } = {},
+  query = "",
+) {
   const id = functions.find((fn) => fn.name === name)?.id;
-  return fetch(`${app.url}/_serverFn/${id}`, {
+  return fetch(`${app.url}/_serverFn/${id}${query}`, {
     ...init,
     headers: { Origin: app.url, "x-tsr-serverFn": "true", ...init.headers },
   });
@@ -54,10 +59,16 @@ const dataVersion = () => db.pragma("data_version", { simple: true });
 
 test("no server function that answers a GET writes", async () => {
   const cookie = { Cookie: `${DEVICE_COOKIE}=${pairedDevice(app.dataDir)}` };
+  const data: Record<string, number> = {
+    getRun: addRun(db, { status: "stopped", ended_at: 1 }),
+    getAnswer: sendCommand(db, "refresh"),
+  };
   const answers = new Map<string, string>();
   for (const { name } of functions) {
     const before = dataVersion();
-    answers.set(name, (await outcome(await call(name, { headers: cookie }))).how);
+    const given = data[name];
+    const query = given === undefined ? "" : `?payload=${encodeURIComponent(sent(plain(given)))}`;
+    answers.set(name, (await outcome(await call(name, { headers: cookie }, query))).how);
     expect(dataVersion(), `${name} wrote something`).toBe(before);
   }
   // One that failed may write when it works: a GET function that needs data has to be given some here.
@@ -67,20 +78,23 @@ test("no server function that answers a GET writes", async () => {
   expect(answers.get("getWaiting")).toBe("ran");
   expect(answers.get("answerQuestion")).toBe("wants a POST");
   expect(answers.get("undoAnswer")).toBe("wants a POST");
+  for (const name of Object.keys(data)) expect(answers.get(name), name).toBe("ran");
+  for (const name of ["stopRun", "retryRun", "settle"]) {
+    expect(answers.get(name), name).toBe("wants a POST");
+  }
 });
 
 /** The data of a call, the way Start's client sends it. */
-const body = (fields: Record<string, string | number>) => {
-  const plain = (value: string | number) => ({ t: typeof value === "string" ? 1 : 0, s: value });
-  const object = (id: number, entries: Record<string, unknown>) => ({
-    t: 10,
-    i: id,
-    p: { k: Object.keys(entries), v: Object.values(entries) },
-    o: 0,
-  });
-  const data = Object.fromEntries(Object.entries(fields).map(([key, at]) => [key, plain(at)]));
-  return JSON.stringify({ t: object(0, { data: object(1, data) }), f: 63, m: [] });
-};
+const sent = (data: unknown) => JSON.stringify({ t: object(0, { data }), f: 63, m: [] });
+const plain = (value: string | number) => ({ t: typeof value === "string" ? 1 : 0, s: value });
+const object = (id: number, entries: Record<string, unknown>) => ({
+  t: 10,
+  i: id,
+  p: { k: Object.keys(entries), v: Object.values(entries) },
+  o: 0,
+});
+const body = (fields: Record<string, string | number>) =>
+  sent(object(1, Object.fromEntries(Object.entries(fields).map(([key, at]) => [key, plain(at)]))));
 
 const pair = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
   call("pair", {

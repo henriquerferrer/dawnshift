@@ -65,3 +65,11 @@ export function readRun(db: Db, id: number): { run: Run; events: RunEvent[] } | 
 export function openRun(db: Db): Run | undefined {
   return db.prepare<[], Run>("SELECT * FROM runs WHERE ended_at IS NULL").get();
 }
+
+/** The run that `/runs` leads to: the open one, else the latest. */
+export function runToShow(db: Db): number | undefined {
+  return db
+    .prepare<[], number>("SELECT id FROM runs ORDER BY ended_at IS NOT NULL, id DESC LIMIT 1")
+    .pluck()
+    .get();
+}

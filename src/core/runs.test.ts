@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { Stage, Status } from "./contract.ts";
 import { type Db, openDb, write } from "./db/open.ts";
-import { openRun, readRun } from "./runs.ts";
+import { openRun, readRun, runToShow } from "./runs.ts";
 
 let dir: string;
 let db: Db;
@@ -85,4 +85,14 @@ test("reads a run with its own events, oldest first, and nothing for one that is
     events: [{ text: "one" }, { text: "two" }],
   });
   expect(readRun(db, 99)).toBeUndefined();
+});
+
+test("the run to show is the open one, else the latest, else none", () => {
+  expect(runToShow(db)).toBeUndefined();
+  insert({ status: "merged", ended_at: 5 });
+  insert({ status: "stopped", ended_at: 2 });
+  expect(runToShow(db)).toBe(2);
+  insert({ status: "stuck", reason: "no access" });
+  insert({ status: "stopped", ended_at: 9 });
+  expect(runToShow(db)).toBe(3);
 });

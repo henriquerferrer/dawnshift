@@ -1,10 +1,13 @@
 // Fills a data folder for the browser tests, before the app starts on it.
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { signal } from "../src/core/changes.ts";
-import type { Question } from "../src/core/contract.ts";
+import type { EventKind, Question } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode, pairDevice } from "../src/core/devices.ts";
 import { beat, RUNNER } from "../src/core/runner-status.ts";
+import type { Run, RunEvent } from "../src/core/runs.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { saveQuestion } from "../src/runner/questions.ts";
 
@@ -14,6 +17,19 @@ export function seed(dataDir: string, content: "ready" | "empty"): void {
   runnerAnswers(db);
   if (content === "ready") ask(db);
   db.close();
+}
+
+/** Describes the project to the app and the runner. `repo` is where the runner fetches it from. */
+export function addProject(dataDir: string, repo = "/nowhere"): void {
+  const project = {
+    id: "caduceus",
+    name: "Caduceus",
+    repo,
+    defaultBranch: "main",
+    checkout: "checkouts/caduceus",
+    allowedHosts: [],
+  };
+  writeFileSync(join(dataDir, "projects.json"), JSON.stringify([project]));
 }
 
 export const INVITES: Question = {
@@ -28,7 +44,7 @@ export const INVITES: Question = {
 /** A run that waits for an answer, saved the way the runner does it. Returns the question's id. */
 export function ask(db: Db, question: Question = INVITES): number {
   return write(db, () => {
-    const run = addRun(db, "waiting_answer");
+    const run = addRun(db, { status: "waiting_answer" });
     saveQuestion(db, run, { toolUseId: `toolu_${run}`, question });
     return db
       .prepare<[number], number>("SELECT id FROM questions WHERE run_id = ?")
@@ -39,19 +55,52 @@ export function ask(db: Db, question: Question = INVITES): number {
 
 /** A run that is stuck. Returns its id. */
 export function getStuck(db: Db, reason: string): number {
-  return write(db, () => addRun(db, "stuck", reason));
+  return write(db, () => addRun(db, { status: "stuck", reason }));
 }
 
-function addRun(db: Db, status: "waiting_answer" | "stuck", reason: string | null = null): number {
-  const { lastInsertRowid } = db
-    .prepare(
-      `INSERT INTO runs
-         (project_id, feature_id, feature_title, feature_body, stage, status, reason, started_at)
-       VALUES ('caduceus', 'F2.4', 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
-    )
-    .run(status, reason, Date.now());
-  signal(db, "run", Number(lastInsertRowid));
-  return Number(lastInsertRowid);
+/** Saves a run and that it started, as the runner does. Returns its id. */
+export function addRun(db: Db, columns: Partial<Run> = {}): number {
+  const row = {
+    project_id: "caduceus",
+    feature_id: "F2.4",
+    feature_title: "Invitations can be sent again",
+    feature_body: "",
+    stage: "build",
+    status: "running",
+    started_at: Date.now(),
+    ...columns,
+  };
+  const names = Object.keys(row);
+  const sql = `INSERT INTO runs (${names}) VALUES (${names.map((name) => `@${name}`)})`;
+  return write(db, () => {
+    const id = Number(db.prepare(sql).run(row).lastInsertRowid);
+    addEvent(db, id, "started", "Started", { stage: "build", at: row.started_at });
+    return id;
+  });
+}
+
+/** Changes a run, as the runner does. */
+export function changeRun(db: Db, id: number, columns: Partial<Run>): void {
+  write(db, () => {
+    const changes = Object.keys(columns).map((name) => `${name} = @${name}`);
+    db.prepare(`UPDATE runs SET ${changes} WHERE id = @id`).run({ ...columns, id });
+    signal(db, "run", id);
+  });
+}
+
+export function addEvent(
+  db: Db,
+  run: number,
+  kind: EventKind,
+  text: string,
+  { stage = "build", detail = null, at = Date.now() }: Partial<RunEvent> = {},
+): void {
+  write(db, () => {
+    db.prepare(
+      "INSERT INTO run_events (run_id, at, stage, kind, text, detail) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(run, at, stage, kind, text, detail);
+    signal(db, "run", run);
+  });
 }
 
 /** Pairs a device and returns its token, which is what its cookie holds. */

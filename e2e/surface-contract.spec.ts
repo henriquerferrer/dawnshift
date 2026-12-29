@@ -122,9 +122,9 @@ test("another screen still opens while the connection is lost", async ({ app, pa
   await page.waitForLoadState("networkidle");
   await app.kill();
   await expect(reconnecting(page)).toBeVisible();
-  await mainNavigation(page).getByRole("link", { name: "Runs" }).click();
-  await expect(heading(page)).toHaveText("Runs");
-  await expect(page.getByText("No runs yet.")).toBeVisible();
+  await mainNavigation(page).getByRole("link", { name: "Project" }).click();
+  await expect(heading(page)).toHaveText("Project");
+  await expect(page.getByText("There is nothing to show for this project yet.")).toBeVisible();
   await expect(reconnecting(page)).toBeVisible();
 });
 
@@ -150,12 +150,6 @@ test("a screen that failed while the connection was lost opens once it is back",
   await app.start();
   await page.goto(`${app.url}/waiting`);
   await page.waitForLoadState("networkidle");
-  // This screen reads nothing yet, so it is made to.
-  await page.evaluate(() => {
-    const runs = window.__TSR_ROUTER__?.routesById["/runs/"];
-    if (!runs) throw new Error("there is no such route");
-    runs.options.loader = async () => void (await fetch("/api/health"));
-  });
   await app.kill();
   await expect(reconnecting(page)).toBeVisible();
   await mainNavigation(page).getByRole("link", { name: "Runs" }).click();

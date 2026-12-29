@@ -64,6 +64,17 @@ export function Gallery() {
         <State name="Closed, opens on press">
           <StopRun />
         </State>
+        <State name="Busy">
+          <ConfirmDialog
+            opener="Stopping"
+            title="Stop this run?"
+            confirm="Stop the run"
+            onConfirm={nothing}
+            busy
+          >
+            A copy of the work so far is kept on the Mac mini.
+          </ConfirmDialog>
+        </State>
       </Control>
 
       <Control name="EmptyState">

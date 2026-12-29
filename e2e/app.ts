@@ -85,9 +85,9 @@ export class App {
     throw new Error(`the app does not answer on ${this.url}:\n${this.output}`);
   }
 
-  /** Returns once the runner's first heartbeat is saved. */
-  async startRunner(): Promise<void> {
-    const runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
+  /** Returns once the runner's first heartbeat is saved. `program` is the runner, or a stand-in. */
+  async startRunner(program = "src/runner/main.ts"): Promise<void> {
+    const runner = spawn(process.execPath, [resolve(program)], {
       env: { ...process.env, DAWNSHIFT_DATA_DIR: this.dataDir },
       stdio: ["ignore", "inherit", "inherit"],
     });
