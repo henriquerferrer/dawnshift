@@ -78,6 +78,8 @@ export type GitHub = {
   /** What a job printed, by its number. */
   logs: Record<string, string>;
   down: boolean;
+  /** It answers questions that have this text in them with an error. */
+  refuses?: string;
   /** How long each answer takes, in milliseconds. */
   slow: number;
 };

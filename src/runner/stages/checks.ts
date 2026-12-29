@@ -25,7 +25,7 @@ export const checksStage =
 
 const RUNS_AGAIN = "The failed check is run again";
 const PASSED = "The check passed this time";
-/** How often the pull request may show another commit than its branch has. */
+/** How often the pull request may be behind what the branches show. */
 const LOOKS = 30;
 
 /** Asks the merge driver until it says something that ends the stage. */
@@ -44,7 +44,11 @@ export async function untilDecided(parts: Publishing, run: Run, ctx: Context): P
     ]);
     const pr = await findOwnPr(project, programs, run);
     if (pr?.state === "merged") return hasMerged(project, run, pr);
-    if (changed) return stuck(changed);
+    if (changed) {
+      // The default branch can have the merge some seconds before the pull request shows it.
+      if (changed.isAsMerged && pr?.state === "open" && ++looks <= LOOKS) continue;
+      return stuck(changed.reason);
+    }
     if (pr?.state === "closed") return stuck(wasClosed(pr.number));
     if (there !== run.head_sha) return stuck(somebodyPushed(run));
     if (pr?.head !== there) {
@@ -65,7 +69,8 @@ export async function untilDecided(parts: Publishing, run: Run, ctx: Context): P
     }
 
     ctx.signal.throwIfAborted();
-    const answer = await tick(dir, pr.number, programs, ctx.signal);
+    // Told which commit it may merge, because someone can push after the look above.
+    const answer = await tick(dir, pr.number, programs, ctx.signal, there);
     switch (answer.kind) {
       case "merged":
         passed();

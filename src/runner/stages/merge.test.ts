@@ -1,5 +1,6 @@
 // How run 1 ends once it has a pull request, in the real loop. What comes before is made up.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { write } from "../../core/db/open.ts";
 import { gitIn, item } from "../projects/fixture.ts";
 import { BRANCH, commits, DONE, RunFixture, waits } from "./fixture.ts";
 
@@ -19,9 +20,16 @@ const closes = (number = 1) => expect.poll(() => state(number), { timeout: MINUT
 const lookups = () => fixture.asked("api").filter((args) => args[1]?.includes("pulls?"));
 /** GitHub merges the pull request, with these files in place of what the run has. */
 const mergesWith = (files: Record<string, string> = {}, ...gone: string[]) => {
+  lands(files, ...gone);
+  showsMerged();
+};
+/** The merge is on the default branch, and the pull request does not show it yet. */
+const lands = (files: Record<string, string> = {}, ...gone: string[]) => {
   gitIn(fixture.origin, "merge", "--quiet", "--squash", BRANCH);
   for (const file of gone) gitIn(fixture.origin, "rm", "--quiet", "--force", file);
   fixture.commit(files);
+};
+const showsMerged = () => {
   fixture.onGitHub(({ pulls }) => {
     const [pull] = pulls ?? [];
     Object.assign(pull ?? {}, { state: "closed", merged_at: new Date().toISOString() });
@@ -93,6 +101,27 @@ test.each(["publish", "checks", "merge"] as const)(
   },
 );
 
+test.each(["publish", "checks", "merge"] as const)(
+  "GitHub shows a merge a while later than the default branch has it: %s waits for that",
+  async (stage) => {
+    fixture.driverSays(PENDING);
+    await fixture.start("checks running");
+    fixture.restart({ checks: waits });
+    await fixture.idle();
+    lands();
+    fixture.set({ stage });
+    const { ticks } = fixture;
+    const before = lookups().length;
+    fixture.restart();
+    await expect.poll(() => lookups().length, { timeout: MINUTE }).toBeGreaterThan(before + 2);
+    expect(fixture.run().status).toBe("running");
+    showsMerged();
+    await fixture.reaches("merged");
+    expect(fixture.run()).toMatchObject({ status: "merged", reason: null });
+    expect(fixture.ticks).toBe(ticks);
+  },
+);
+
 describe("Stop", () => {
   test("closes the pull request with a comment and keeps its branch, and a new run has its own", async () => {
     fixture.driverSays(PENDING);
@@ -126,16 +155,55 @@ describe("Stop", () => {
     await closes();
   });
 
+  test("closes it with the comment also when GitHub refuses that at first, and writes it once", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reports = () => report.mock.calls.filter(([text]) => /pull request of run 1/.test(text));
+    const last = () => expect.poll(() => fixture.kinds().at(-1), { timeout: MINUTE });
+    fixture.driverSays(PENDING);
+    await fixture.start("checks running");
+    fixture.onGitHub((github) => {
+      github.refuses = "issues/1/comments";
+    });
+    fixture.engine.stop(1);
+    await expect.poll(() => reports().length, { timeout: MINUTE }).toBe(1);
+    expect(state()).toBe("closed");
+    expect(fixture.kinds().at(-1)).toBe("stopped");
+    fixture.onGitHub((github) => {
+      delete github.refuses;
+    });
+    fixture.skip(MINUTE);
+    await last().toBe("closed");
+    expect(fixture.pulls[0]?.said.map(({ body }) => body)).toEqual([
+      expect.stringMatching(/stopped.*Dawnshift/),
+    ]);
+
+    // As after a runner that was killed before it could save that.
+    write(fixture.db, () => {
+      fixture.db.prepare("DELETE FROM run_events WHERE kind = 'closed'").run();
+    });
+    fixture.restart();
+    await last().toBe("closed");
+    expect(fixture.pulls[0]?.said).toHaveLength(1);
+  });
+
   test("before there is a pull request asks GitHub nothing", async () => {
     fixture.restart({ publish: waits });
+    const { build } = fixture;
     fixture.build = () => {
       throw new Error("no luck");
     };
     await fixture.engine.start("example", "F1.1");
     await expect.poll(() => fixture.run().attempts, { timeout: MINUTE }).toBe(1);
     fixture.engine.stop(1);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(fixture.asked()).toEqual([]);
+    // Stopped runs are seen to in their order, so what is asked about the next one comes later.
+    fixture.driverSays(PENDING);
+    fixture.build = build;
+    fixture.restart();
+    const { id } = await fixture.engine.start("example", "F1.1");
+    await fixture.reaches("checks running", id);
+    fixture.engine.stop(id);
+    await expect.poll(() => fixture.kinds(id).at(-1), { timeout: MINUTE }).toBe("closed");
+    expect(fixture.asked().filter((args) => args.join(" ").includes(BRANCH))).toEqual([]);
     expect(fixture.kinds().at(-1)).toBe("stopped");
   });
 

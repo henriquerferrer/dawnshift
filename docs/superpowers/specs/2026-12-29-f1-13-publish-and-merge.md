@@ -28,6 +28,14 @@ The file, the branch and the pull request are looked at as above. Then the drive
 seconds the next round begins. While GitHub still shows an older commit on the pull request, the driver is
 not asked. A Stop ends the driver at once.
 
+When the file differs from the run's copy only by `status: done` and the pull request is still open, the
+run's own merge may just not show there yet. The stage then looks up to 30 times more, without asking the
+driver, before the run is `stuck`. `publish` leaves that to `checks`.
+
+The driver keeps to the first commit that it sees for a pull request. Before a tick, the commit that was
+looked at is put into the driver's notes when they name none, so that it does not take one that somebody
+pushed in between.
+
 After `nothing_to_fix`, an event is noted before the driver is asked to run the check again. After a
 runner that was killed in between, a refusal is not taken as an answer. When the check fails again the run
 is `stuck`, and the owner's Retry gives the failure to a fixer.
@@ -39,7 +47,8 @@ left out: a fork can have the same commit.
 
 The loop closes the pull request, once no stage works on the run any more. It saves that as an event of
 the new kind `closed`, and a run without this event is looked at again: after a minute, and when a runner
-starts. A pull request that has merged makes the run `merged`.
+starts. A pull request that has merged makes the run `merged`. One that is closed already gets the comment
+if it lacks it, because the try before may have ended between the two.
 
 ## Boundaries
 

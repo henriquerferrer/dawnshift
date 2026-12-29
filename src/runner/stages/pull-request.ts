@@ -29,15 +29,28 @@ export const somebodyPushed = (run: Run) =>
 export const wasClosed = (number: number) =>
   `the pull request #${number} was closed on GitHub. Open it again there and try again, or stop this run`;
 
+export type FeatureChange = {
+  /** Why the run may not go on. */
+  reason: string;
+  /** Whether the file is as the run's own merge leaves it, which GitHub may not show yet. */
+  isAsMerged: boolean;
+};
+
 /**
- * Why a run may not go on when the feature's file on the default branch is not the run's copy of it.
- * Belongs in `withFreshCheckout`.
+ * How the feature's file on the default branch is not the run's copy of it any more. Belongs in
+ * `withFreshCheckout`.
  */
-export async function featureChange(project: Project, run: Run): Promise<string | undefined> {
+export async function featureChange(
+  project: Project,
+  run: Run,
+): Promise<FeatureChange | undefined> {
   const { path, body } = await readFeature(project, run.feature_id);
   if (body === run.feature_body) return undefined;
   const now = `${path} on ${project.defaultBranch} ${body === undefined ? "is gone" : "is another text now"}`;
-  return `the feature changed after this run started: ${now}. Stop this run, and a new Start will use the new text`;
+  return {
+    reason: `the feature changed after this run started: ${now}. Stop this run, and a new Start will use the new text`,
+    isAsMerged: differenceOf(run.feature_body, body) === undefined,
+  };
 }
 
 /**
@@ -89,8 +102,7 @@ export const closeRun =
     const { project, programs } = given(parts, run);
     const pr = await findOwnPr(project, programs, run);
     if (!pr) return { kind: "closed", number: null };
-    const merged =
-      pr.state === "merged" ||
-      (pr.state === "open" && (await closePr(project, programs, pr.number)));
+    // Also when it is closed already: the try before this one may not have got to the comment.
+    const merged = pr.state === "merged" || (await closePr(project, programs, pr.number));
     return merged ? hasMerged(project, run, pr) : { kind: "closed", number: pr.number };
   };

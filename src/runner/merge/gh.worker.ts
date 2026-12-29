@@ -38,7 +38,8 @@ const commitOf = ({ sha, head }: Pull) => sha ?? git("rev-parse", `refs/heads/${
 const after = (name: string) => args[args.indexOf(name) + 1] ?? "";
 const viewed = github.pulls?.find(({ number }) => `${number}` === args[2]);
 
-if (github.down) refuse("gh: HTTP 502");
+const isRefused = github.refuses !== undefined && args.join(" ").includes(github.refuses);
+if (github.down || isRefused) refuse("gh: HTTP 502");
 else if (command === "auth token") {
   // With the owner's home folder, the script that starts this has the login.
   refuse("no oauth token found for github.com");

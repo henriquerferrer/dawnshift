@@ -37,7 +37,9 @@ export const publishStage =
       const pr = await findOwnPr(project, programs, run);
       // The next stage tells how.
       if (pr?.state === "merged") return { kind: "done" };
-      if (changed) return stuck(changed);
+      // It may have merged without showing that yet. The next stage waits for it.
+      if (changed?.isAsMerged && pr?.state === "open") return { kind: "done" };
+      if (changed) return stuck(changed.reason);
       if (pr?.state === "closed") return stuck(wasClosed(pr.number));
 
       const now = await commitOf(project, branch);

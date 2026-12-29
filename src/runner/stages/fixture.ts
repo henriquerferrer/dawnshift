@@ -57,6 +57,7 @@ export const CHANGES: [string, (fixture: RunFixture) => unknown][] = [
     "its status",
     (fixture) => fixture.commit(item("F1.1", { status: "deferred", premise: "too early" })),
   ],
+  ["its status, to done", (fixture) => fixture.commit(DONE)],
   [
     "an acceptance line",
     (fixture) => {
@@ -70,6 +71,13 @@ export const CHANGES: [string, (fixture: RunFixture) => unknown][] = [
     (fixture) => {
       gitIn(fixture.origin, "rm", "--quiet", "roadmap/F1.1.md");
       fixture.commit(item("F1.2"));
+    },
+  ],
+  [
+    "its file is gone, and it was the only one",
+    (fixture) => {
+      gitIn(fixture.origin, "rm", "--quiet", "roadmap/F1.1.md");
+      fixture.commit({});
     },
   ],
 ];
@@ -337,15 +345,20 @@ export class RunFixture extends MergeFixture {
       .toBeGreaterThanOrEqual(before + count);
   }
 
-  async end(): Promise<void> {
-    this.holdsAnswers = false;
-    clearInterval(this.#timer);
-    this.#life.abort(new Error("the test is over"));
+  /** Waits until what the engines have begun is over. A stage that is `waits` does not count. */
+  async idle(): Promise<void> {
     while (this.#working.size > 0) {
       await Promise.allSettled(this.#working);
       // The engine goes on with what it has heard.
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+  }
+
+  async end(): Promise<void> {
+    this.holdsAnswers = false;
+    clearInterval(this.#timer);
+    this.#life.abort(new Error("the test is over"));
+    await this.idle();
     vi.restoreAllMocks();
     this.db.close();
     this.remove();

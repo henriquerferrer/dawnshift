@@ -1,5 +1,5 @@
 // Runs Dawnshift's own copy of sweap's merge driver. It is the one way to merge a pull request.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { clock } from "../../core/clock.ts";
@@ -31,17 +31,20 @@ const PATIENCE = 30 * 60_000;
  * Asks the driver once about the pull request, which it merges when its checks have passed. What
  * it checks in the clone is the default branch as it is now. `dir` is the data folder. When `signal`
  * is aborted, this rejects and the driver ends, though GitHub may just have been told to merge.
+ * With `head`, a first look that finds the pull request at another commit does not merge it.
  */
 export async function tick(
   dir: string,
   pr: number,
   programs = PROGRAMS,
   signal?: AbortSignal,
+  head?: string,
 ): Promise<Answer> {
   const project = readProject(dir);
   return withFreshCheckout(project, async () => {
     // The driver believes its notes, such as one that says the pull request has merged.
     if (await hasNotes(project)) return { kind: "stuck", reason: PROJECT_NOTES };
+    if (head !== undefined) expectHead(project, pr, head);
     const asked = ["tick", `${pr}`];
     const { word, reason, line, status } = await drive(project, programs, asked, signal);
     const waits = word === "missing" || word.startsWith("held-by:");
@@ -109,6 +112,20 @@ async function drive(
   const line = (stdout.trim() || stderr.trim()).split("\n").at(-1) ?? "";
   const [, word = "", reason = ""] = /^(\S*)\s*(.*)$/.exec(line) ?? [];
   return { word, reason, line, status };
+}
+
+/**
+ * Notes the commit for a driver that has noted none for the pull request. It would take the first one
+ * that it sees. When it sees another than the noted one, it ends that tick as `superseded`.
+ */
+function expectHead({ checkout }: Project, pr: number, head: string): void {
+  const path = join(checkout, DRIVER_NOTES, `${pr}.json`);
+  const notes = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  if (notes.head) return;
+  mkdirSync(dirname(path), { recursive: true });
+  // In one step, because a file that is cut short would be of no use to anyone.
+  writeFileSync(`${path}.new`, JSON.stringify({ ...notes, head }));
+  renameSync(`${path}.new`, path);
 }
 
 /** Whether the driver has had to wait for half an hour. Noted in a file, to outlive a restart. */

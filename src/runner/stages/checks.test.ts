@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CI, OWN, REVIEW, runOf, type WorkflowRun } from "../merge/fixture.ts";
 import { gitIn } from "../projects/fixture.ts";
-import { BRANCH, CHANGES, commits, RunFixture } from "./fixture.ts";
+import { BRANCH, CHANGES, commits, RunFixture, waits } from "./fixture.ts";
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 60_000 });
 
@@ -197,6 +197,28 @@ describe("a failed check with nothing to fix", () => {
   });
 });
 
+/** Someone who may write to the project adds a commit to the run's branch. Returns that. */
+function pushTheirs(): string {
+  gitIn(fixture.origin, "checkout", "--quiet", BRANCH);
+  const theirs = fixture.commit({ "src/a.ts": "theirs\n" });
+  gitIn(fixture.origin, "checkout", "--quiet", "main");
+  return theirs;
+}
+
+test("someone pushes while the driver looks for the first time: their commit does not merge", async () => {
+  const main = gitIn(fixture.origin, "rev-parse", "main");
+  fixture.holdsAnswers = "pr view";
+  await fixture.start("checks running");
+  const looks = () => fixture.asked("pr", "view").length;
+  await expect.poll(looks, { timeout: 60_000 }).toBe(1);
+  pushTheirs();
+  fixture.holdsAnswers = false;
+  await fixture.reaches("checks stuck");
+  expect(fixture.run().reason).toContain("someone else pushed");
+  expect(gitIn(fixture.origin, "rev-parse", "main")).toBe(main);
+  expect(fixture.asked("pr", "merge")).toEqual([]);
+});
+
 describe("between two ticks", () => {
   beforeEach(async () => {
     fixture.driverSays(PENDING);
@@ -219,12 +241,15 @@ describe("between two ticks", () => {
   );
 
   test("someone pushes to the branch: the run is stuck before the next tick, and Stop closes", async () => {
-    gitIn(fixture.origin, "checkout", "--quiet", BRANCH);
-    const theirs = fixture.commit({ "src/a.ts": "theirs\n" });
-    gitIn(fixture.origin, "checkout", "--quiet", "main");
+    // No tick is under way while they push.
+    fixture.restart({ checks: waits });
+    await fixture.idle();
+    const { ticks } = fixture;
+    const theirs = pushTheirs();
+    fixture.restart();
     await fixture.reaches("checks stuck");
     expect(fixture.run().reason).toContain("someone else pushed");
-    const { ticks } = fixture;
+    expect(fixture.ticks).toBe(ticks);
     fixture.engine.stop(1);
     await expect.poll(() => fixture.pulls[0]?.state, { timeout: 60_000 }).toBe("closed");
     expect(fixture.ticks).toBe(ticks);

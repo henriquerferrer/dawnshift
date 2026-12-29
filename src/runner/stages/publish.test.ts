@@ -116,7 +116,8 @@ describe("a push", () => {
     gitIn(fixture.origin, "checkout", "--quiet", BRANCH);
     const other = fixture.commit({ "other.txt": "theirs\n" });
     gitIn(fixture.origin, "checkout", "--quiet", "main");
-    await expect(sends()).rejects.toThrow();
+    // Git would refuse it as well, in other words.
+    await expect(sends()).rejects.toThrow("a commit that a push would take away");
     expect(fixture.onOrigin()).toBe(other);
   });
 });

@@ -145,9 +145,12 @@ export async function openPr(project: Project, programs: Programs, run: Run): Pr
   return number;
 }
 
-const CLOSED = "The run was stopped, so Dawnshift closed this. The branch stays as it is.";
+const CLOSED = "The run was stopped, so Dawnshift leaves this closed. The branch stays as it is.";
 
-/** Closes an open pull request with a comment. Returns whether it has merged instead. */
+/**
+ * Closes a pull request with a comment, and can be called again to do what is left of that. Returns
+ * whether it has merged instead.
+ */
 export async function closePr(
   project: Project,
   programs: Programs,
@@ -157,6 +160,8 @@ export async function closePr(
   const pull = await send(project, programs, "PATCH", `pulls/${number}`, closed, Pull);
   if (stateOf(pull) === "merged") return true;
   const comments = `issues/${number}/comments`;
+  const said = await askAll(project, programs, comments, z.object({ body: z.string().nullable() }));
+  if (said.some(({ body }) => body === CLOSED)) return false;
   await send(project, programs, "POST", comments, { body: CLOSED }, z.unknown());
   return false;
 }
