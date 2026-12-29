@@ -10,6 +10,7 @@ export function copyProject(): string {
   for (const name of [
     "src",
     "public",
+    "agents",
     "scripts",
     "vite.config.ts",
     "package.json",

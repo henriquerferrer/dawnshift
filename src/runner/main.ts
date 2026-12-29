@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { savePublicKey } from "../core/alerts.ts";
 import { answerCommand, type Command, claimCommand, recoverCommands } from "../core/commands.ts";
 import { type CommandAnswer, RunId, StartRun } from "../core/contract.ts";
-import { type Db, openDb } from "../core/db/open.ts";
+import { type Db, type Mode, openDb } from "../core/db/open.ts";
 import { holdLock } from "../core/lock.ts";
 import { beat } from "../core/runner-status.ts";
+import type { Run } from "../core/runs.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
 import { updatePath } from "../core/update.ts";
 import { ClaudeRunner } from "./agents/runner.ts";
@@ -15,11 +16,11 @@ import { checkBeforeStart, checkContainer } from "./container/check.ts";
 import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
 import { checkUp } from "./doctor.ts";
 import { rotateLogs } from "./logs.ts";
-import { Engine, type Stages, UnfitFeature } from "./loop/engine.ts";
-import { keepFresh, refresh } from "./projects/refresh.ts";
+import { Engine, type Left, type Stages, UnfitFeature } from "./loop/engine.ts";
+import { type Fresh, keepFresh, refresh } from "./projects/refresh.ts";
 import { Alerts } from "./push/alerts.ts";
-import { pushKeys } from "./push/keys.ts";
-import { pushSender } from "./push/send.ts";
+import { type Keys, pushKeys } from "./push/keys.ts";
+import { pushSender, type Send } from "./push/send.ts";
 import { buildStage } from "./stages/build.ts";
 import { checksStage } from "./stages/checks.ts";
 import { fixStage } from "./stages/fix.ts";
@@ -43,9 +44,9 @@ const ROTATE_EVERY = 60_000;
 export type Handlers = Readonly<Record<string, (payload: unknown, db: Db) => unknown>>;
 
 /** Makes this the only runner on the data folder. Returns its one connection to the database. */
-export function openRunner(dir: string): Db {
+export function openRunner(dir: string, mode: Mode = "normal"): Db {
   holdLock(join(dir, "runner.lock"), `another runner is already using ${dir}`);
-  return openDb(databasePath(dir), "normal");
+  return openDb(databasePath(dir), mode);
 }
 
 /**
@@ -57,8 +58,8 @@ export function startRunner(
   db: Db,
   handlers: Handlers,
   begin: () => void = () => {},
+  current = version(),
 ): void {
-  const current = version();
   beat(db, current);
   setInterval(() => beat(db, current), BEAT_EVERY);
   onceReleased(dir, () => {
@@ -117,56 +118,97 @@ function asJson(kind: string, result: unknown): (CommandAnswer & { ok: true })["
 }
 
 /**
- * The runner with its loop: takes the commands about runs, works on the open one, and sends the
- * alerts. `check` throws when agents cannot work here safely. Then no run starts.
+ * What the loop does besides the stages that is not in its database: with git, GitHub, containers
+ * and push services. A demo has a made-up one.
  */
+export type Outside = {
+  /** Throws when agents cannot work here safely. Then no run starts. */
+  check(): Promise<void>;
+  /** Reads the project's features again and saves them. */
+  refresh(): Promise<Fresh>;
+  /** Removes the workspace of a run that ended. */
+  remove(run: Run): Promise<void>;
+  /** Closes the pull request of a stopped run, unless that has merged. */
+  close(run: Run): Promise<Left>;
+  /** Sends alerts, with the runner's keys. */
+  sender(keys: Keys): Send;
+  /** What `dawnshift doctor` asks the runner to look at. */
+  doctor(): Promise<unknown>;
+  /** What else there is to do when the runner begins to work. */
+  begin(): void;
+};
+
+function realOutside(dir: string, db: Db, check: (dir: string) => Promise<void>): Outside {
+  return {
+    check: () => check(dir),
+    refresh: () => refresh(db, dir),
+    remove: async (run) => {
+      await closeGate(dir, run).catch(complain);
+      await removeWorkspace(dir, run);
+    },
+    close: closeRun({ dir }),
+    sender: pushSender,
+    doctor: () => checkUp(dir),
+    begin: () => {
+      if (process.platform === "darwin") {
+        const awake = new KeepAwake(db);
+        setInterval(() => awake.look(), LOOK_EVERY);
+      }
+      // Also what a run that ended just before the last runner did still needs.
+      keepFresh(db, dir);
+      // First the containers of the last runner, because an agent in one could still be writing.
+      removeLeftovers(dir)
+        .catch(complain)
+        .then(() => removeEnded(db, dir))
+        .catch(complain);
+    },
+  };
+}
+
+/** The runner with its loop. `check` throws when agents cannot work here safely. */
 export function startLoop(dir: string, stages: Stages, check = checkBeforeStart): void {
   const db = openRunner(dir);
+  runLoop(dir, db, stages, realOutside(dir, db, check));
+}
+
+/**
+ * Takes the commands about runs, works on the open one, and sends the alerts. `current` is the
+ * version that the heartbeat gives, when that is not to be read from this checkout.
+ */
+export function runLoop(
+  dir: string,
+  db: Db,
+  stages: Stages,
+  outside: Outside,
+  current?: string,
+): void {
   const handlers: Handlers = {
     refresh: async () => {
-      await refresh(db, dir);
+      await outside.refresh();
     },
     start: async (payload) => {
       const { projectId, featureId } = StartRun.parse(payload);
-      await check(dir);
+      await outside.check();
       return engine.start(projectId, featureId);
     },
     stop: (payload) => engine.stop(RunId.parse(payload).id),
     retry: (payload) => engine.resume(RunId.parse(payload).id, "retry"),
     test_alert: () => alerts.sendTest(),
-    doctor: () => checkUp(dir),
+    doctor: () => outside.doctor(),
   };
-  const engine = new Engine(
-    db,
-    stages,
-    () => refresh(db, dir),
-    async (run) => {
-      await closeGate(dir, run).catch(complain);
-      await removeWorkspace(dir, run);
-    },
-    closeRun({ dir }),
-  );
+  const engine = new Engine(db, stages, outside.refresh, outside.remove, outside.close);
   const keys = pushKeys(dir);
-  const alerts = new Alerts(db, pushSender(keys));
+  const alerts = new Alerts(db, outside.sender(keys));
   // What can fail at the start comes before the heartbeat, which tells an update that the runner works.
-  startRunner(dir, db, handlers, () => {
+  const begin = () => {
     savePublicKey(db, keys.publicKey);
     // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
     // that waited for a runner is carried out before any work begins.
     setInterval(() => engine.look(), LOOK_EVERY);
     setInterval(() => alerts.look(), LOOK_EVERY);
-    if (process.platform === "darwin") {
-      const awake = new KeepAwake(db);
-      setInterval(() => awake.look(), LOOK_EVERY);
-    }
-    // Also what a run that ended just before the last runner did still needs.
-    keepFresh(db, dir);
-    // First the containers of the last runner, because an agent in one could still be writing.
-    removeLeftovers(dir)
-      .catch(complain)
-      .then(() => removeEnded(db, dir))
-      .catch(complain);
-  });
+    outside.begin();
+  };
+  startRunner(dir, db, handlers, begin, current);
 }
 
 const complain = (error: Error) => console.error(error.message);

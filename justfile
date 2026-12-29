@@ -48,6 +48,10 @@ build:
 start:
     node scripts/start-app.ts
 
+# Shows the screens with a made-up project whose runs follow a script. Touches nothing real.
+demo: build
+    node scripts/demo.ts
+
 # Builds the Docker image that agents work in, unless this version of it is there.
 agent-image:
     node src/runner/container/docker.ts
