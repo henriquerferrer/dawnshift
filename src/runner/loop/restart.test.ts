@@ -1,7 +1,7 @@
 // The loop in a runner of its own, which is killed with no chance to clean up.
 import { type ChildProcess, fork, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { readAnswer, sendCommand } from "../../core/commands.ts";
@@ -104,6 +104,25 @@ test("killed in each stage in turn, a new runner carries on from that stage once
   expect(readRun(db, 1)).toMatchObject({ run: { attempts: 0, fix_rounds: 1, reason: null } });
 }, 300_000);
 
+test("a refused start says whether the refusal was about the feature", async () => {
+  fixture.commit({ ...item("F1.2", { status: "blocked" }), ...item("F1.3", { status: "done" }) });
+  launch();
+  const refusal = async (payload: unknown) => {
+    const answer = await command("start", payload);
+    return answer?.ok === false ? { ...answer, reason: undefined } : answer;
+  };
+  expect(await refusal(start("F1.2"))).toEqual({ ok: false, feature: "not_ready" });
+  expect(await refusal(start("F1.3"))).toEqual({ ok: false, feature: "done" });
+  expect(await refusal(start("F1.4"))).toEqual({ ok: false, feature: "missing" });
+  expect(await refusal({ ...start("F1.1"), projectId: "other" })).toEqual({ ok: false });
+
+  renameSync(fixture.origin, `${fixture.origin}-away`);
+  expect(await refusal(start("F1.1"))).toEqual({ ok: false });
+  renameSync(`${fixture.origin}-away`, fixture.origin);
+  expect(await refusal(start("F1.1"))).toEqual({ ok: true, result: { id: 1 } });
+  expect(await refusal(start("F1.2"))).toEqual({ ok: false });
+}, 120_000);
+
 test("a run that waits for an answer still waits after a restart", async () => {
   launch();
   await command("start", start("F1.1"));
@@ -187,6 +206,7 @@ test("a feature that is no longer ready does not start, though the saved list st
   expect(await command("start", start("F1.1"))).toEqual({
     ok: false,
     reason: expect.stringContaining("F1.1 is not ready: "),
+    feature: "not_ready",
   });
   expect(readRun(db, 1)).toBeUndefined();
 }, 120_000);

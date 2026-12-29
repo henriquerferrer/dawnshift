@@ -110,7 +110,8 @@ function Navigation({ current, waiting }: { current: Entry | undefined; waiting:
       <p className="hidden px-3 pb-4 text-reading font-semibold wide:block">Dawnshift</p>
       <Link to="/waiting" {...entry("waiting", "Waiting", INBOX, waiting)} />
       <Link to="/runs" {...entry("runs", "Runs", RUN)} />
-      <Link {...PROJECT} {...entry("project", "Project", FOLDER)} />
+      {/* On the project already, it would add a step to go back through that changes nothing. */}
+      <Link {...PROJECT} replace={current === "project"} {...entry("project", "Project", FOLDER)} />
     </nav>
   );
 }

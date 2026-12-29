@@ -1,12 +1,10 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { z } from "zod";
+import { ProjectName, projectsPath } from "../../core/project.ts";
 import { hostProblem } from "../container/gate.ts";
 
-const Project = z.object({
-  /** Names the project in addresses and folders. */
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
-  name: z.string().min(1),
+const Project = ProjectName.extend({
   /** The address that git fetches the project from. */
   repo: z
     .string()
@@ -27,7 +25,7 @@ export type Project = z.infer<typeof Project>;
 
 /** The project in `projects.json`, in the data folder `dir`. There is exactly one. */
 export function readProject(dir: string): Project {
-  const path = join(dir, "projects.json");
+  const path = projectsPath(dir);
   try {
     const [project] = z.tuple([Project]).parse(JSON.parse(readFileSync(path, "utf8")));
     const checkout = resolve(dir, project.checkout);

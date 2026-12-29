@@ -1,9 +1,12 @@
 // Fills a data folder for the browser tests, before the app starts on it.
 
+import { writeFileSync } from "node:fs";
 import { signal } from "../src/core/changes.ts";
-import type { Question } from "../src/core/contract.ts";
+import type { Feature, Question } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode, pairDevice } from "../src/core/devices.ts";
+import { saveFeatures } from "../src/core/features.ts";
+import { projectsPath } from "../src/core/project.ts";
 import { beat, RUNNER } from "../src/core/runner-status.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { saveQuestion } from "../src/runner/questions.ts";
@@ -12,9 +15,58 @@ import { saveQuestion } from "../src/runner/questions.ts";
 export function seed(dataDir: string, content: "ready" | "empty"): void {
   const db = openDb(databasePath(dataDir), "normal");
   runnerAnswers(db);
+  addProject(dataDir);
+  const features = content === "ready" ? [READY, NOT_READY] : [];
+  saveFeatures(db, "caduceus", { features });
   if (content === "ready") ask(db);
   db.close();
 }
+
+/** Describes the project to the app and the runner. `repo` is where the runner fetches it from. */
+export function addProject(dataDir: string, repo = "/nowhere"): void {
+  const project = {
+    id: "caduceus",
+    name: "Caduceus",
+    repo,
+    defaultBranch: "main",
+    checkout: "checkouts/caduceus",
+    allowedHosts: [],
+  };
+  writeFileSync(projectsPath(dataDir), JSON.stringify([project]));
+}
+
+export const READY: Feature = {
+  id: "F2.5",
+  title: "An invitation says when it expires",
+  group: "ready",
+  reason: null,
+  body: `---
+id: F2.5
+title: An invitation says when it expires
+status: todo
+---
+
+# F2.5 — An invitation says when it expires
+
+Asked for by two clinics.
+
+## Spec
+- **Surface:** \`internal/invites/\`, and
+  the email that goes out.
+- **Out of scope:** reminders.
+
+## Acceptance
+- the email names the day.
+`,
+};
+
+export const NOT_READY: Feature = {
+  id: "F2.6",
+  title: "An expired invitation can be renewed",
+  group: "not_ready",
+  reason: "waits for F2.5",
+  body: "",
+};
 
 export const INVITES: Question = {
   text: "May the run edit the invite test? The new index makes an old test fail, because it creates the same invite twice.",
@@ -38,18 +90,35 @@ export function ask(db: Db, question: Question = INVITES): number {
 }
 
 /** A run that is stuck. Returns its id. */
-export function getStuck(db: Db, reason: string): number {
-  return write(db, () => addRun(db, "stuck", reason));
+export function getStuck(db: Db, reason: string, featureId = "F2.4"): number {
+  return write(db, () => addRun(db, "stuck", reason, featureId));
 }
 
-function addRun(db: Db, status: "waiting_answer" | "stuck", reason: string | null = null): number {
+/** Ends a run. */
+export function endRun(db: Db, id: number, status: "merged" | "stopped"): void {
+  write(db, () => {
+    db.prepare("UPDATE runs SET status = ?, reason = NULL, ended_at = ? WHERE id = ?").run(
+      status,
+      Date.now(),
+      id,
+    );
+    signal(db, "run", id);
+  });
+}
+
+function addRun(
+  db: Db,
+  status: "waiting_answer" | "stuck",
+  reason: string | null = null,
+  featureId = "F2.4",
+): number {
   const { lastInsertRowid } = db
     .prepare(
       `INSERT INTO runs
          (project_id, feature_id, feature_title, feature_body, stage, status, reason, started_at)
-       VALUES ('caduceus', 'F2.4', 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
+       VALUES ('caduceus', ?, 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
     )
-    .run(status, reason, Date.now());
+    .run(featureId, status, reason, Date.now());
   signal(db, "run", Number(lastInsertRowid));
   return Number(lastInsertRowid);
 }

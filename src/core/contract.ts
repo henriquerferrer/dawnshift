@@ -60,10 +60,14 @@ export type Topic = z.infer<typeof Topic>;
 export const Signal = z.object({ topic: Topic, id: z.string() });
 export type Signal = z.infer<typeof Signal>;
 
-/** What the runner made of a command. */
+/** What was wrong with a feature that could not be started. `missing`: the project does not have it. */
+export const Unfit = z.enum(["not_ready", "done", "missing"]);
+export type Unfit = z.infer<typeof Unfit>;
+
+/** What the runner made of a command. `feature` is there when a start was refused because of it. */
 export const CommandAnswer = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(true), result: z.json() }),
-  z.object({ ok: z.literal(false), reason: z.string() }),
+  z.object({ ok: z.literal(false), reason: z.string(), feature: Unfit.optional() }),
 ]);
 export type CommandAnswer = z.infer<typeof CommandAnswer>;
 
