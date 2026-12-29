@@ -8,7 +8,7 @@ import { type FocusEvent, type RefObject, useLayoutEffect, useRef } from "react"
 export function useKeptFocus(
   part: RefObject<HTMLElement | null>,
   next: () => HTMLElement | null | undefined,
-): { onFocus: (event: FocusEvent) => void; onBlur: () => void } {
+): { onFocus: (event: FocusEvent) => void; onBlur: (event: FocusEvent) => void } {
   const had = useRef<Element>(null);
   useLayoutEffect(() => {
     if (!had.current || had.current.isConnected) return;
@@ -22,9 +22,10 @@ export function useKeptFocus(
     onFocus: ({ target }) => {
       had.current = target;
     },
-    // React does not report the blur of something that it removes.
-    onBlur: () => {
-      had.current = null;
+    // React does not report the blur of something that it removes. When the whole tab or window loses
+    // the focus, the element is still the active one, and gets the focus back with it.
+    onBlur: ({ target }) => {
+      if (target !== document.activeElement) had.current = null;
     },
   };
 }

@@ -81,6 +81,24 @@ async function send(page: Page, press: () => Promise<void>): Promise<void> {
   await page.waitForLoadState("networkidle");
 }
 
+/** Goes to another tab. Returns what comes back. */
+async function leave(page: Page): Promise<() => Promise<void>> {
+  // Else Playwright has the page believe that it always has the focus.
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  const hasFocus = () => page.evaluate(() => document.hasFocus());
+  const comeBack = async () => {
+    await page.bringToFront();
+    await expect.poll(hasFocus).toBe(true);
+  };
+  await comeBack();
+  await expect(focused(page)).toBeVisible();
+  const other = await page.context().newPage();
+  await other.bringToFront();
+  await expect.poll(hasFocus).toBe(false);
+  return comeBack;
+}
+
 /** Makes the browser one that does not know `overflow-anchor`, as Safari is. */
 async function keepNoPlace(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -362,6 +380,33 @@ test("a run that ends while the confirmation is open leaves the focus on somethi
   await expect(focused(page)).toBeVisible();
 });
 
+for (const [choice, left] of [
+  ["Stop the run", "Stopping"],
+  ["Cancel", "Stop"],
+] as const) {
+  test(`a run that ends while the owner is in another tab leaves the focus on something visible, after ${choice}`, async ({
+    app,
+    db,
+    page,
+  }) => {
+    const id = addRun(db);
+    await open(app, page);
+    await stop(page).press("Enter");
+    await dialog(page).getByRole("button", { name: choice }).press("Enter");
+    await expect(dialog(page)).toBeHidden();
+    await expect(button(page, left)).toBeFocused();
+    const saved = () => db.prepare("SELECT kind FROM commands").pluck().all();
+    await expect.poll(saved).toEqual(choice === "Cancel" ? [] : ["stop"]);
+
+    const comeBack = await leave(page);
+    changeRun(db, id, { status: "stopped", ended_at: Date.now() });
+    await expect(status(page)).toContainText("Stopped");
+    await expect(main(page).getByRole("button")).toHaveCount(0);
+    await comeBack();
+    await expect(focused(page)).toBeVisible();
+  });
+}
+
 test("a Stop that nobody takes says so after 15 seconds, and stands", async ({ app, db, page }) => {
   runnerIsSilent(db);
   const id = addRun(db);
@@ -620,6 +665,21 @@ test("/runs without a run leads on to the first one when it starts", async ({ ap
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
   await page.goBack();
   await expect(page).toHaveURL(`${app.url}/waiting`);
+});
+
+test("/runs that leads on while the owner is in another tab keeps the focus on something visible", async ({
+  app,
+  db,
+  page,
+}) => {
+  await open(app, page, "/runs");
+  await main(page).getByRole("link", { name: "Open the project" }).focus();
+  const comeBack = await leave(page);
+  addRun(db);
+  await expect(page).toHaveURL(`${app.url}/runs/1`);
+  await expect(status(page)).toContainText("Running");
+  await comeBack();
+  await expect(focused(page)).toBeVisible();
 });
 
 test("/runs that cannot be read again says so, and Retry leads on", async ({ app, db, page }) => {
