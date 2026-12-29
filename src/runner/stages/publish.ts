@@ -2,7 +2,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Run } from "../../core/runs.ts";
 import type { StageRunner } from "../loop/engine.ts";
 import type { Outcome } from "../loop/machine.ts";
-import { closePr, findOwnPr, type OwnPr, openPr, pushedAt } from "../merge/github.ts";
+import {
+  closePr,
+  findOthersPrs,
+  findOwnPr,
+  type OwnPr,
+  openPr,
+  pushedAt,
+} from "../merge/github.ts";
 import { findLogin, headOnGitHub, push } from "../merge/push.ts";
 import { git, runIn, withFreshCheckout } from "../projects/checkout.ts";
 import type { Project } from "../projects/project.ts";
@@ -41,6 +48,11 @@ export const publishStage =
       if (changed?.isAsMerged && pr?.state === "open") return { kind: "done" };
       if (changed) return stuck(changed.reason);
       if (pr?.state === "closed") return stuck(wasClosed(pr.number));
+      if (!pr) {
+        const others = await findOthersPrs(project, programs, run);
+        const other = others.find(({ isInTheWay }) => isInTheWay);
+        if (other) return stuck(isTaken(project, branch, other.number));
+      }
 
       const now = await commitOf(project, branch);
       const there = await headOnGitHub(project, programs, run);
@@ -87,6 +99,10 @@ export const publishStage =
     }
     return { kind: "done" };
   };
+
+/** Whoever opened a pull request can change its text and where it goes, so it is not adopted. */
+const isTaken = ({ defaultBranch }: Project, branch: string, number: number) =>
+  `someone else opened the pull request #${number} from ${branch} into ${defaultBranch}, and GitHub allows no second one. Close it there and try again, or stop this run`;
 
 type Sent = {
   kind: "sent";

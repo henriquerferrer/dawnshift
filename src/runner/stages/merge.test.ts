@@ -283,6 +283,18 @@ describe("Stop", () => {
     expect(fixture.asked("pr", "merge")).toEqual([]);
   });
 
+  test("closes Dawnshift's own pull request, and not a newer one that a stranger opened from its branch", async () => {
+    fixture.release();
+    fixture.driverSays(PENDING);
+    await fixture.start("checks running");
+    const theirs = fixture.strangerOpens("production");
+    fixture.engine.stop(1);
+    await expect.poll(() => fixture.kinds().at(-1), { timeout: MINUTE }).toBe("closed");
+    expect(state(1)).toBe("closed");
+    expect(state(theirs)).toBe("open");
+    expect(fixture.pulls.find(({ number }) => number === theirs)?.said).toEqual([]);
+  });
+
   test("leaves a fork's pull request with the run's branch name alone", async () => {
     fixture.driverSays(PENDING);
     const theirs = [fixture.fork("stranger"), fixture.fork("{owner}")];

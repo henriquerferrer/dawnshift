@@ -41,6 +41,8 @@ export type Pull = {
   state: "open" | "closed";
   merged_at: string | null;
   title: string;
+  /** Who opened it. Dawnshift works as `owner`. */
+  by: string;
   base: string;
   /** Where its branch is. `{owner}` is who has the project's own repository. */
   head: { ref: string; owner: string; repo: number | null };

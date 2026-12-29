@@ -288,16 +288,34 @@ export class RunFixture extends MergeFixture {
 
   /** Someone opens a pull request from a repository that is not the project's. */
   fork(owner: string, changes: Partial<Pull> = {}): number {
+    return this.#opens({
+      by: owner === "{owner}" ? "owner" : owner,
+      head: { ref: BRANCH, owner, repo: OWN + 1 },
+      sha: gitIn(this.origin, "rev-parse", "main"),
+      ...changes,
+    });
+  }
+
+  /** A stranger opens a pull request from the run's own branch, which GitHub lets anyone do. */
+  strangerOpens(base: string): number {
+    return this.#opens({ base, head: { ref: BRANCH, owner: "{owner}", repo: OWN } });
+  }
+
+  #opens(pull: Pick<Pull, "head"> & Partial<Pull>): number {
     const number = 1 + Math.max(0, ...this.pulls.map(({ number }) => number));
     this.onGitHub(({ pulls }) => {
       pulls?.push({
-        ...{ number, state: "open", merged_at: null, title: "Mine", base: "main", said: [] },
-        head: { ref: BRANCH, owner, repo: OWN + 1 },
-        sha: gitIn(this.origin, "rev-parse", "main"),
-        ...changes,
+        ...{ number, state: "open", merged_at: null, title: "Mine", by: "stranger" },
+        ...{ base: "main", said: [], ...pull },
       });
     });
     return number;
+  }
+
+  /** The project gets a branch that is some commits behind the default branch. */
+  release(): void {
+    gitIn(this.origin, "branch", "production", "main");
+    this.commit({ "owner.txt": "not released\n" });
   }
 
   /** The one workflow of the project ends so, for each commit from now on. */

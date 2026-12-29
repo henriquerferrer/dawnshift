@@ -326,6 +326,61 @@ describe("pull requests from elsewhere", () => {
   });
 });
 
+describe("a pull request that a stranger opens from the run's own branch", () => {
+  /** Stops at the moment between the push and the opening of the pull request. */
+  const pushed = async () => {
+    fixture.release();
+    fixture.holdsAnswers = "-f title=";
+    await fixture.start("publish running");
+    const creates = () => fixture.asked("api", "--method", "POST").length;
+    await expect.poll(creates, { timeout: 60_000 }).toBe(1);
+  };
+
+  test("into another branch does not keep Dawnshift from opening its own", async () => {
+    await pushed();
+    const theirs = fixture.strangerOpens("production");
+    fixture.holdsAnswers = false;
+    await fixture.reaches("checks running");
+    expect(fixture.run().pr_number).toBe(theirs + 1);
+    await again();
+    expect(fixture.run().pr_number).toBe(theirs + 1);
+    expect(fixture.pulls).toMatchObject([
+      { by: "stranger", base: "production", state: "open" },
+      { by: "owner", base: "main", state: "open" },
+    ]);
+  });
+
+  test("into the default branch, before Dawnshift's own: the run is stuck and says so", async () => {
+    await pushed();
+    const theirs = fixture.strangerOpens("main");
+    fixture.holdsAnswers = false;
+    // GitHub refuses a second one, and the next try sees why.
+    await expect.poll(() => fixture.run().attempts, { timeout: 60_000 }).toBe(1);
+    fixture.skip(60_000);
+    const status = () => fixture.run().status;
+    await expect.poll(status, { timeout: 60_000 }).toBe("stuck");
+    expect(fixture.run().reason).toMatch(new RegExp(`someone else opened .*#${theirs}`));
+    expect(fixture.run().pr_number).toBeNull();
+    expect(fixture.pulls).toMatchObject([{ number: theirs, state: "open", said: [] }]);
+    expect(fixture.ticks).toBe(0);
+
+    // The owner closes it.
+    fixture.onGitHub(({ pulls }) => Object.assign(pulls?.[0] ?? {}, { state: "closed" }));
+    fixture.engine.resume(1, "retry");
+    await fixture.reaches("checks running");
+    expect(fixture.run().pr_number).toBe(theirs + 1);
+  });
+
+  test("after Dawnshift's own was closed is not taken for it", async () => {
+    await fixture.start("checks running");
+    fixture.onGitHub(({ pulls }) => Object.assign(pulls?.[0] ?? {}, { state: "closed" }));
+    fixture.strangerOpens("main");
+    await again("publish stuck");
+    expect(fixture.run().reason).toContain("#1 was closed");
+    expect(fixture.run().pr_number).toBe(1);
+  });
+});
+
 test("a commit that somebody else pushed to the branch is not sent over", async () => {
   await fixture.start("checks running");
   gitIn(fixture.origin, "checkout", "--quiet", BRANCH);

@@ -281,6 +281,95 @@ describe("between two ticks", () => {
   });
 });
 
+describe("someone else opens a pull request from the run's own branch", () => {
+  const production = () => gitIn(fixture.origin, "rev-parse", "production");
+  let released: string;
+  beforeEach(async () => {
+    fixture.release();
+    released = production();
+    fixture.driverSays(PENDING);
+    await fixture.start("checks running");
+  });
+
+  test("into another branch: only Dawnshift's own is merged", async () => {
+    const theirs = fixture.strangerOpens("production");
+    fixture.useDriver();
+    await fixture.reaches("merged");
+    expect(fixture.asked("pr", "merge").map((args) => args[2])).toEqual(["1"]);
+    expect(production()).toBe(released);
+    expect(gitIn(fixture.origin, "show", "main:src/a.ts")).toBe("one");
+    expect(fixture.pulls).toMatchObject([
+      { number: 1, state: "closed", merged_at: expect.any(String) },
+      { number: theirs, state: "open", said: [] },
+    ]);
+    expect(fixture.run()).toMatchObject({ pr_number: 1, reason: null });
+  });
+
+  test("a check that fails goes to a fixer without its log, which can have their words", async () => {
+    const theirs = fixture.strangerOpens("production");
+    fixture.says(theirs, "claude[bot]", 10, "STRANGE");
+    prints(fixture.checks(failed), "STRANGE title");
+    fixture.useDriver();
+    await fixture.reaches("fix running");
+    expect(found()).toContain("The check test failed on GitHub");
+    expect(JSON.stringify(fixture.events())).not.toContain("STRANGE");
+  });
+});
+
+describe("Dawnshift's pull request is made to go into another branch", () => {
+  const retarget = () =>
+    fixture.onGitHub(({ pulls }) => Object.assign(pulls?.[0] ?? {}, { base: "production" }));
+  const production = () => gitIn(fixture.origin, "rev-parse", "production");
+
+  test("between two ticks: the run is stuck and nothing merges", async () => {
+    fixture.release();
+    const released = production();
+    fixture.driverSays(PENDING);
+    await fixture.start("checks running");
+    await fixture.ticksMore(1);
+    fixture.restart({ checks: waits });
+    await fixture.idle();
+    retarget();
+    fixture.useDriver();
+    fixture.restart();
+    await fixture.reaches("checks stuck");
+    expect(fixture.run().reason).toMatch(/#1.*another branch/s);
+    expect(fixture.asked("pr", "merge")).toEqual([]);
+    expect(production()).toBe(released);
+  });
+
+  test("while a check is run again: it is looked at once more before the next tick", async () => {
+    fixture.release();
+    const released = production();
+    fixture.checks(failed);
+    fixture.fixers.push({ outcome: { kind: "nothing_to_fix", reason: "the network was down" } });
+    fixture.onGitHub((github) => {
+      github.afterRerun = { conclusion: "success" };
+    });
+    fixture.holdsAnswers = "run rerun";
+    await fixture.start("checks running");
+    const reruns = () => fixture.asked("run", "rerun").length;
+    await expect.poll(reruns, { timeout: 60_000 }).toBe(1);
+    retarget();
+    fixture.holdsAnswers = false;
+    await fixture.reaches("checks stuck");
+    expect(fixture.asked("pr", "merge")).toEqual([]);
+    expect(production()).toBe(released);
+  });
+
+  test("while the driver merges: the run does not count as merged", async () => {
+    fixture.release();
+    fixture.holdsAnswers = "pr merge";
+    await fixture.start("checks running");
+    const merges = () => fixture.asked("pr", "merge").length;
+    await expect.poll(merges, { timeout: 60_000 }).toBe(1);
+    retarget();
+    fixture.holdsAnswers = false;
+    await fixture.reaches("checks stuck");
+    expect(fixture.run().reason).toMatch(/#1.*another branch/s);
+  });
+});
+
 test("a merge that has begun has a stage of its own, which asks again until it is over", async () => {
   fixture.driverSays(PENDING, "merging it is on its way", "merging still", "merging still", "x");
   await fixture.start("merge stuck");

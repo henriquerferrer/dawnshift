@@ -29,19 +29,17 @@ export async function logIn(project: Project, { gh }: Programs): Promise<Record<
   return { HOME: "/var/empty", GH_TOKEN: stdout.trim() };
 }
 
-/** Runs `gh api` on something of the project. The clone's address tells `gh` which project. */
-async function call(
-  project: Project,
-  programs: Programs,
-  path: string,
-  ...how: string[]
-): Promise<string> {
+/** Runs `gh api`. */
+async function api(project: Project, programs: Programs, ...args: string[]): Promise<string> {
   const login = await logIn(project, programs);
-  const args = ["api", ...how, `repos/{owner}/{repo}/${path}`];
-  const { status, stdout, stderr } = await runIn(project, programs.gh, args, login);
-  if (status !== 0) throw new Error(`gh api ${path}: ${stderr.trim() || status}`);
+  const { status, stdout, stderr } = await runIn(project, programs.gh, ["api", ...args], login);
+  if (status !== 0) throw new Error(`gh api ${args.at(-1)}: ${stderr.trim() || status}`);
   return stdout;
 }
+
+/** Runs `gh api` on something of the project. The clone's address tells `gh` which project. */
+const call = (project: Project, programs: Programs, path: string, ...how: string[]) =>
+  api(project, programs, ...how, `repos/{owner}/{repo}/${path}`);
 
 /** Reads from GitHub. */
 export async function ask<T>(
@@ -90,14 +88,16 @@ const Pull = z.object({
   number: z.int(),
   state: z.enum(["open", "closed"]),
   merged_at: z.string().nullable(),
+  user: z.object({ id: z.int() }).nullable(),
   head: z.object({
     ref: z.string(),
     sha: z.string(),
     /** Null when the repository is gone. */
     repo: z.object({ id: z.int() }).nullable(),
   }),
-  base: z.object({ repo: z.object({ id: z.int() }) }),
+  base: z.object({ ref: z.string(), repo: z.object({ id: z.int() }) }),
 });
+const User = z.object({ id: z.int() });
 
 export type OwnPr = {
   number: number;
@@ -110,29 +110,63 @@ const stateOf = ({ merged_at, state }: z.infer<typeof Pull>) => (merged_at ? "me
 const ORDER = ["merged", "open", "closed"];
 
 /**
- * The run's own pull request. It is the one place where Dawnshift looks for that. Anyone can open
- * one from a copy of the project with the same branch name, so it counts only when its branch is
- * in the project's own repository.
+ * The pull requests from the run's branch in the project's own repository, by who opened them. Anyone
+ * can open one from a copy of the project with the same branch name, and those are left out. On a
+ * public project anyone can also open one from the run's own branch, into any other branch.
+ */
+async function pullsOf(project: Project, programs: Programs, run: Run) {
+  const branch = branchOf(run);
+  const path = `pulls?state=all&head={owner}:${branch}`;
+  const pulls = (await askAll(project, programs, path, Pull)).filter(
+    ({ head, base }) => head.ref === branch && head.repo?.id === base.repo.id,
+  );
+  const me = User.parse(JSON.parse(await api(project, programs, "user")));
+  const isMine = ({ user }: z.infer<typeof Pull>) => user?.id === me.id;
+  return { mine: pulls.filter(isMine), others: pulls.filter((pull) => !isMine(pull)) };
+}
+
+/**
+ * The run's own pull request. It is the one place where Dawnshift looks for that. It counts only when
+ * the account that Dawnshift works with opened it, from the run's branch in the project's own
+ * repository into the default branch: the driver merges into whatever branch it names.
  */
 export async function findOwnPr(
   project: Project,
   programs: Programs,
   run: Run,
 ): Promise<OwnPr | undefined> {
-  const branch = branchOf(run);
-  const path = `pulls?state=all&head={owner}:${branch}`;
-  const own = (await askAll(project, programs, path, Pull)).filter(
-    ({ head, base }) => head.ref === branch && head.repo?.id === base.repo.id,
-  );
+  const { mine } = await pullsOf(project, programs, run);
+  const own = mine.filter(({ base }) => base.ref === project.defaultBranch);
   // Somebody may have closed the first and opened another from the same branch.
   const [pull] = own.sort((a, b) => ORDER.indexOf(stateOf(a)) - ORDER.indexOf(stateOf(b)));
   return pull && { number: pull.number, state: stateOf(pull), head: pull.head.sha };
 }
 
+/** A pull request that somebody else opened from the run's own branch. */
+export type OthersPr = {
+  number: number;
+  /** Whether GitHub refuses to open the run's own beside it. */
+  isInTheWay: boolean;
+};
+
+export async function findOthersPrs(
+  project: Project,
+  programs: Programs,
+  run: Run,
+): Promise<OthersPr[]> {
+  const { others } = await pullsOf(project, programs, run);
+  return others.map(({ number, state, base }) => {
+    return { number, isInTheWay: state === "open" && base.ref === project.defaultBranch };
+  });
+}
+
 /** GitHub allows no longer title. */
 const LONGEST_TITLE = 256;
 
-/** Opens the run's pull request, and returns its number. GitHub refuses a second open one. */
+/**
+ * Opens the run's pull request, and returns its number. GitHub refuses a second open one between the
+ * same two branches, whoever opened the first.
+ */
 export async function openPr(project: Project, programs: Programs, run: Run): Promise<number> {
   const { feature_id: id, feature_title: title } = run;
   const fields = {
@@ -227,6 +261,7 @@ const LONGEST_LOG = 20_000;
 /**
  * The end of what a failed job printed, up to its last error. Undefined for a job that ran for a
  * copy of the project: a stranger can have the same commit in one, and words of theirs in the log.
+ * They can also be in the log of a job that ran for a pull request of `findOthersPrs`.
  */
 export async function logOf(
   project: Project,

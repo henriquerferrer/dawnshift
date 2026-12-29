@@ -29,6 +29,10 @@ export const somebodyPushed = (run: Run) =>
 export const wasClosed = (number: number) =>
   `the pull request #${number} was closed on GitHub. Open it again there and try again, or stop this run`;
 
+/** Why there is nothing to merge, though the run had a pull request. */
+export const isGone = (project: Project, run: Run) =>
+  `GitHub shows no pull request of Dawnshift from ${branchOf(run)} into ${project.defaultBranch}. If #${run.pr_number} goes into another branch now, change that back and try again, or stop this run and close it there`;
+
 export type FeatureChange = {
   /** Why the run may not go on. */
   reason: string;

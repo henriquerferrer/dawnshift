@@ -3,7 +3,7 @@ import type { Run, RunEvent } from "../../core/runs.ts";
 import type { Context, StageRunner } from "../loop/engine.ts";
 import type { Outcome } from "../loop/machine.ts";
 import { type Check, rerun, tick } from "../merge/driver.ts";
-import { findOwnPr, logOf, type Programs, reviewsSince } from "../merge/github.ts";
+import { findOthersPrs, findOwnPr, logOf, type Programs, reviewsSince } from "../merge/github.ts";
 import { headOnGitHub } from "../merge/push.ts";
 import { withFreshCheckout } from "../projects/checkout.ts";
 import type { Project } from "../projects/project.ts";
@@ -11,6 +11,7 @@ import {
   featureChange,
   given,
   hasMerged,
+  isGone,
   type Publishing,
   somebodyPushed,
   stuck,
@@ -51,10 +52,11 @@ export async function untilDecided(parts: Publishing, run: Run, ctx: Context): P
     }
     if (pr?.state === "closed") return stuck(wasClosed(pr.number));
     if (there !== run.head_sha) return stuck(somebodyPushed(run));
-    if (pr?.head !== there) {
+    if (!pr || pr.head !== there) {
       // GitHub shows a push on the pull request a moment later, and the driver goes by that.
-      if (++looks > LOOKS) throw new Error("GitHub does not show the pull request as it was sent");
-      continue;
+      if (++looks <= LOOKS) continue;
+      if (!pr) return stuck(isGone(project, run));
+      throw new Error("GitHub does not show the pull request as it was sent");
     }
     looks = 0;
 
@@ -66,16 +68,22 @@ export async function untilDecided(parts: Publishing, run: Run, ctx: Context): P
         return stuck(`the failed check could not run again: ${answer.reason}`);
       }
       isDue = false;
+      // The driver merges into the branch that the pull request names, so a tick comes right after a look.
+      continue;
     }
 
     ctx.signal.throwIfAborted();
     // Told which commit it may merge, because someone can push after the look above.
     const answer = await tick(dir, pr.number, programs, ctx.signal, there);
     switch (answer.kind) {
-      case "merged":
+      case "merged": {
+        // Looked up again, because someone can have pushed just before the driver merged, or have made
+        // the pull request go into another branch.
+        const now = await findOwnPr(project, programs, run);
+        if (!now) return stuck(isGone(project, run));
         passed();
-        // Looked up again, because someone can have pushed just before the driver merged.
-        return hasMerged(project, run, await findOwnPr(project, programs, run));
+        return hasMerged(project, run, now);
+      }
       case "merging":
         if (run.stage === "merge") break;
         passed();
@@ -135,10 +143,15 @@ async function explain(
   checks: Check[],
 ): Promise<Outcome> {
   const parts: string[] = [];
+  // GitHub does not say for which of two pull requests from one branch a job ran.
+  const isShared = (await findOthersPrs(project, programs, run)).length > 0;
   for (const { name, job } of checks) {
     const log = await logOf(project, programs, job);
     if (log === undefined) continue;
-    parts.push(`The check ${name} failed on GitHub. Its log ends like this:\n${log}`);
+    const rest = isShared
+      ? "Its log is left out, because it can hold the words of someone else who opened a pull request from this branch."
+      : `Its log ends like this:\n${log}`;
+    parts.push(`The check ${name} failed on GitHub. ${rest}`);
   }
   if (parts.length === 0) {
     const names = checks.map(({ name }) => name).join(", ");

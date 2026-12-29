@@ -8,7 +8,9 @@ In one turn with a freshly fetched clone:
 
 1. The feature's file is compared with `feature_body`, and then the run's pull request is looked up. In
    this order, a merge in between is known as a merge and not taken for a change of the file. A pull
-   request that has merged ends the stage as `done`, and `checks` tells the rest. A closed one is `stuck`.
+   request that has merged ends the stage as `done`, and `checks` tells the rest. A closed one is `stuck`,
+   and so is one that somebody else opened from the run's branch into the default branch, because GitHub
+   then refuses the run's own.
 2. The branch on GitHub, read with `git ls-remote`, must be at `head_sha`, or at the commit of the run's
    own branch: a runner that was killed right after a push could not save what it had sent.
 3. The commit must be the reviewed one, or lead to it by merges of the default branch. Dawnshift does each
@@ -21,6 +23,13 @@ In one turn with a freshly fetched clone:
 After that turn, the pull request is opened if there is none, and the time of the push is read from
 GitHub's list of activity on the branch. A run that was stopped meanwhile has its new pull request closed
 right there.
+
+## Whose pull request it is
+
+On a public project anyone can open a pull request from a branch of the project itself, into any branch.
+The run's own is the one that Dawnshift's account opened, from the run's branch in the project's own
+repository, into the default branch. The driver merges into the branch that the pull request names, so the
+look at all of this comes right before a tick, and once more after the driver says `merged`.
 
 ## A round of `checks` or `merge`
 
@@ -41,7 +50,8 @@ runner that was killed in between, a refusal is not taken as an answer. When the
 is `stuck`, and the owner's Retry gives the failure to a fixer.
 
 The log of a failed job is cut after its last error, to 20,000 characters. A job that ran for a fork is
-left out: a fork can have the same commit.
+left out: a fork can have the same commit. When somebody else has a pull request from the run's own branch,
+no log is given, only the names of the checks: GitHub does not say for which of the two a job ran.
 
 ## A stopped run
 
@@ -71,6 +81,8 @@ if it lacks it, because the try before may have ended between the two.
 | a failed check with nothing to fix | the same |
 | someone else's commit | the same, and `publish.test.ts` |
 | a pull request from a fork | `publish.test.ts`, `checks.test.ts` and `merge.test.ts` |
+| a stranger's pull request from the run's own branch | the same three |
+| a pull request that is made to go into another branch | `src/runner/stages/checks.test.ts` |
 | the feature's file after the merge | `src/runner/stages/merge.test.ts` |
 | a runner killed right after the merge | the same |
 | Stop: with a pull request, without GitHub, while one is opened, during a merge | the same |

@@ -60,8 +60,11 @@ else if (command === "pr view") {
   if (viewed.state !== "open") refuse("gh: the pull request is closed");
   else if (after("--match-head-commit") !== sha) refuse("gh: the head was modified");
   else {
+    const checkedOut = git("rev-parse", "--abbrev-ref", "HEAD");
+    if (viewed.base !== checkedOut) git("checkout", "--quiet", viewed.base);
     git("merge", "--quiet", "--squash", sha);
     git("commit", "--quiet", "--message", `${viewed.title} (#${viewed.number})`);
+    if (viewed.base !== checkedOut) git("checkout", "--quiet", checkedOut);
     Object.assign(viewed, { sha, state: "closed", merged_at: new Date().toISOString() });
     save();
     say("Merged");
@@ -88,7 +91,16 @@ else if (command === "run list") {
 } else if (args[0] === "api") api();
 else refuse(`the stand-in for gh does not know ${args.join(" ")}`);
 
+/** A user of GitHub, as far as Dawnshift looks. */
+function userOf(login: string): { login: string; id: number } {
+  return { login, id: login === "owner" ? 1 : 2 };
+}
+
 function api(): void {
+  if (args[1] === "user") {
+    say(userOf("owner"));
+    return;
+  }
   const { pathname, searchParams } = new URL(
     args.find((arg) => arg.startsWith("repos/")) ?? "",
     "gh:/",
@@ -167,6 +179,7 @@ function aboutPulls(path: string, search: URLSearchParams, inPages: <T>(all: T[]
     number: pull.number,
     state: pull.state,
     merged_at: pull.merged_at,
+    user: userOf(pull.by),
     head: {
       ref: pull.head.ref,
       sha: commitOf(pull),
@@ -187,16 +200,19 @@ function aboutPulls(path: string, search: URLSearchParams, inPages: <T>(all: T[]
         (!owner || pull.head.owner === owner) &&
         (!ref || pull.head.ref === ref),
     );
-    say(inPages(found).map(shown));
+    // The newest first, as GitHub does.
+    say(inPages(found.sort((a, b) => b.number - a.number)).map(shown));
   } else if (!pull) {
     const { title = "", head: ref = "", base = "" } = fields;
-    if (all.some(({ state, head }) => state === "open" && head.repo === OWN && head.ref === ref)) {
+    const isSame = (pull: Pull) =>
+      pull.head.repo === OWN && pull.head.ref === ref && pull.base === base;
+    if (all.some((pull) => pull.state === "open" && isSame(pull))) {
       refuse("gh: A pull request already exists (HTTP 422)");
       return;
     }
     const opened: Pull = {
       number: 1 + Math.max(0, ...all.map(({ number }) => number)),
-      ...{ state: "open", merged_at: null, title, base, said: [] },
+      ...{ state: "open", merged_at: null, title, by: "owner", base, said: [] },
       head: { ref, owner: "{owner}", repo: OWN },
     };
     github.pulls = [...all, opened];
