@@ -11,7 +11,7 @@ import { openDb } from "../src/core/db/open.ts";
 import { runnerAlive } from "../src/core/runner-status.ts";
 import { databasePath } from "../src/core/settings.ts";
 
-test("the dev server takes its port from the settings when it inherits PORT", async () => {
+test("the dev server takes its port from the settings when it inherits PORT, and serves the service worker", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "dawnshift-dev-"));
   const port = await freePort();
   const otherPort = await freePort();
@@ -35,6 +35,9 @@ test("the dev server takes its port from the settings when it inherits PORT", as
   try {
     await expect.poll(() => output, { timeout: 30_000 }).toMatch(/http:\/\/\S+:\d+\//);
     expect(output).toContain(`http://127.0.0.1:${port}/`);
+    const worker = await fetch(`http://127.0.0.1:${port}/sw.js`);
+    expect(worker.headers.get("Content-Type")).toBe("text/javascript");
+    expect(await worker.text()).toContain("showNotification");
   } finally {
     dev.kill();
     await exited;

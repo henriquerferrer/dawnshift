@@ -81,7 +81,11 @@ test("no server function that answers a GET writes", async () => {
   expect(answers.get("answerQuestion")).toBe("wants a POST");
   expect(answers.get("undoAnswer")).toBe("wants a POST");
   for (const name of Object.keys(data)) expect(answers.get(name), name).toBe("ran");
+  expect(answers.get("getAlerts")).toBe("ran");
   for (const name of ["startRun", "refreshFeatures", "stopRun", "retryRun", "settle"]) {
+    expect(answers.get(name), name).toBe("wants a POST");
+  }
+  for (const name of ["turnOnAlerts", "turnOffAlerts", "sendTestAlert"]) {
     expect(answers.get(name), name).toBe("wants a POST");
   }
 });

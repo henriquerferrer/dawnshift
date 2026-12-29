@@ -1,12 +1,17 @@
 // The loop in a runner of its own, which is killed with no chance to clean up.
 import { type ChildProcess, fork, spawn } from "node:child_process";
+import { createECDH } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { publicKey, saveSubscription } from "../../core/alerts.ts";
 import { readAnswer, sendCommand } from "../../core/commands.ts";
 import type { CommandAnswer, Stage } from "../../core/contract.ts";
 import { type Db, openDb, write } from "../../core/db/open.ts";
+import { createPairingCode, pairDevice } from "../../core/devices.ts";
 import { readFeatures } from "../../core/features.ts";
 import { readWaiting } from "../../core/questions.ts";
 import { type Run, readRun } from "../../core/runs.ts";
@@ -184,6 +189,55 @@ test("an answer is sent once, though both programs are killed before that, and t
   expect(row()).toEqual(sent);
   const kinds = readRun(db, 1)?.events.map(({ kind }) => kind);
   expect(kinds).toEqual(["started", "asked", "answer", "done"]);
+}, 120_000);
+
+test("an alert that could not be sent is sent once by the next runner, with the same keys", async () => {
+  let up = false;
+  const got: string[] = [];
+  const service = createServer((request, response) => {
+    request.resume();
+    if (up) got.push(request.headers.topic as string);
+    response.writeHead(up ? 201 : 503).end();
+  }).listen(0, "127.0.0.1");
+  await once(service, "listening");
+  try {
+    launch();
+    await expect.poll(() => publicKey(db), { timeout: PATIENCE }).toBeDefined();
+    const key = publicKey(db);
+    expect(await command("test_alert")).toEqual({
+      ok: false,
+      reason: expect.stringContaining("no device gets alerts yet"),
+    });
+    pairDevice(db, { code: createPairingCode(db), name: "iPhone", address: "test" });
+    const browser = createECDH("prime256v1");
+    saveSubscription(db, 1, {
+      endpoint: `http://127.0.0.1:${(service.address() as AddressInfo).port}/push`,
+      keys: { p256dh: browser.generateKeys("base64url"), auth: "a".repeat(22) },
+    });
+    await command("start", start("F1.1"));
+    await triedAre("build");
+    end(asked);
+    const tries = () => db.prepare("SELECT tries FROM alerts").pluck().all();
+    await expect.poll(tries, { timeout: PATIENCE }).toEqual([1]);
+    expect(await command("test_alert")).toEqual({
+      ok: false,
+      reason: "iPhone did not get it: the push service answered 503",
+    });
+    await kill();
+
+    up = true;
+    // The minute until the next try is over.
+    write(db, () => db.prepare("UPDATE alerts SET next_at = 0").run());
+    launch();
+    await expect.poll(tries, { timeout: PATIENCE }).toEqual([]);
+    expect(got).toEqual(["alert-1"]);
+    expect(await command("test_alert")).toEqual({ ok: true, result: { sent: 1 } });
+    expect(got).toEqual(["alert-1", expect.stringMatching(/^test-/)]);
+    expect(publicKey(db)).toBe(key);
+  } finally {
+    service.closeAllConnections();
+    service.close();
+  }
 }, 120_000);
 
 test("two start commands at once make one run, and the second is told which", async () => {

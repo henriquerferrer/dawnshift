@@ -13,6 +13,7 @@ import { runToShowQuery } from "../app/functions/runs.ts";
 import { runnerQuery } from "../app/functions/status.ts";
 import { waitingQuery } from "../app/functions/waiting.ts";
 import { followChanges } from "../app/live.ts";
+import { startServiceWorker } from "../app/push.ts";
 import { screenOf } from "../app/route-data.ts";
 import theme from "../app/theme.css?url";
 
@@ -34,8 +35,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
     links: [
       { rel: "stylesheet", href: theme },
-      // An empty icon: without one Chrome asks for /favicon.ico and reports the 404 as an error.
-      { rel: "icon", href: "data:," },
+      { rel: "icon", type: "image/png", href: "/icon-192.png" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
     ],
   }),
   component: Root,
@@ -56,6 +58,7 @@ function Root() {
   });
   const runToShow = useQuery({ ...runToShowQuery, enabled: shownRun !== undefined });
   const [connected, setConnected] = useState(true);
+  useEffect(startServiceWorker, []);
   useEffect(() => {
     if (!inside) return;
     return followChanges(queryClient, (now) => {

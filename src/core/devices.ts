@@ -1,6 +1,7 @@
 // The devices that may use the app. The `dawnshift` command makes a code, and a device that enters
 // it gets a token of its own. The database holds hashes of both, never the code or the token.
 import { createHash, randomBytes, randomInt } from "node:crypto";
+import { removeSubscriptionOf } from "./alerts.ts";
 import { clock } from "./clock.ts";
 import type { PairRefusal } from "./contract.ts";
 import { type Db, write } from "./db/open.ts";
@@ -86,9 +87,16 @@ export function listDevices(db: Db): Device[] {
     .all();
 }
 
-/** Refuses the device from now on. Returns its name, or nothing when there is no such device. */
+/**
+ * Refuses the device from now on, and sends it no more alerts. Returns its name, or nothing when
+ * there is no such device.
+ */
 export function removeDevice(db: Db, id: number): string | undefined {
-  return write(db, () =>
-    db.prepare<[number], string>("DELETE FROM devices WHERE id = ? RETURNING name").pluck().get(id),
-  );
+  return write(db, () => {
+    removeSubscriptionOf(db, id);
+    return db
+      .prepare<[number], string>("DELETE FROM devices WHERE id = ? RETURNING name")
+      .pluck()
+      .get(id);
+  });
 }

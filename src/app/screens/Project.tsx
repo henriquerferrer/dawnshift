@@ -16,9 +16,10 @@ import { Tag } from "../components/ui/Tag.tsx";
 import { useKeptFocus } from "../focus.ts";
 import { projectQuery, refreshFeatures, startRun } from "../functions/projects.ts";
 import { PROJECT } from "../route-data.ts";
+import { Alerts } from "./Alerts.tsx";
 import { FeatureText } from "./FeatureText.tsx";
 
-/** What can be started, what cannot yet and why, and the runs so far. */
+/** What can be started, what cannot yet and why, the runs so far, and the alerts about them. */
 export function Project({ id }: { id: string }) {
   const { data: project, isError, refetch } = useSuspenseQuery(projectQuery(id));
   if (!project) {
@@ -174,6 +175,9 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
         ) : (
           <p className="py-3 text-control text-muted">No runs yet.</p>
         )}
+      </Group>
+      <Group name="Alerts">
+        <Alerts />
       </Group>
     </div>
   );

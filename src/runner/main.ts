@@ -1,6 +1,7 @@
 // The runner: carries out the commands the app saves. Started by `just start-runner`.
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { savePublicKey } from "../core/alerts.ts";
 import { answerCommand, type Command, claimCommand, recoverCommands } from "../core/commands.ts";
 import { type CommandAnswer, RunId, StartRun } from "../core/contract.ts";
 import { type Db, openDb } from "../core/db/open.ts";
@@ -11,6 +12,9 @@ import { checkBeforeStart, checkContainer } from "./container/check.ts";
 import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
 import { Engine, type Stages, UnfitFeature } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
+import { Alerts } from "./push/alerts.ts";
+import { pushKeys } from "./push/keys.ts";
+import { pushSender } from "./push/send.ts";
 import { buildStage } from "./stages/build.ts";
 import { checksStage } from "./stages/checks.ts";
 import { fixStage } from "./stages/fix.ts";
@@ -96,8 +100,8 @@ function holdLock(dir: string): void {
 }
 
 /**
- * The runner with its loop: takes the commands about runs, and works on the open one. `check` throws
- * when agents cannot work here safely. Then no run starts.
+ * The runner with its loop: takes the commands about runs, works on the open one, and sends the
+ * alerts. `check` throws when agents cannot work here safely. Then no run starts.
  */
 export function startLoop(dir: string, stages: Stages, check = checkBeforeStart): void {
   const db = startRunner(dir, {
@@ -111,6 +115,7 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
     },
     stop: (payload) => engine.stop(RunId.parse(payload).id),
     retry: (payload) => engine.resume(RunId.parse(payload).id, "retry"),
+    test_alert: () => alerts.sendTest(),
   });
   const engine = new Engine(
     db,
@@ -122,9 +127,13 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
     },
     closeRun({ dir }),
   );
+  const keys = pushKeys(dir);
+  savePublicKey(db, keys.publicKey);
+  const alerts = new Alerts(db, pushSender(keys));
   // Set after the timer that looks for commands and as long, so its first turn comes later: a Stop
   // that waited for a runner is carried out before any work begins.
   setInterval(() => engine.look(), LOOK_EVERY);
+  setInterval(() => alerts.look(), LOOK_EVERY);
   // Also what a run that ended just before the last runner did still needs.
   keepFresh(db, dir);
   // First the containers of the last runner, because an agent in one could still be writing.
