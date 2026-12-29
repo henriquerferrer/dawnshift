@@ -334,6 +334,27 @@ test.each<[string, (mac: Mac) => void, string]>([
   60_000,
 );
 
+test("a clone that is still empty is tried again by the next install, and no service is started", async () => {
+  const other = new Mac();
+  try {
+    mkdirSync(other.dataDir);
+    const inOther = (name: string) => join(other.dataDir, name);
+    const described = JSON.parse(readFileSync(inData("projects.json"), "utf8"));
+    const projects = [{ ...described[0], repo: join(other.root, "nowhere") }];
+    writeFileSync(inOther("projects.json"), JSON.stringify(projects));
+    writeFileSync(inOther("claude-token"), TOKEN);
+    writeFileSync(inOther("settings.json"), JSON.stringify({ port: await freePort() }));
+    for (const time of ["first", "second"]) {
+      const { output } = await other.run(copy, "bash", "scripts/install-service.sh");
+      expect(existsSync(inOther("checkouts/caduceus/.git")), time).toBe(true);
+      expect(output, time).toContain("git fetch: ");
+      expect(other.services, time).toEqual({});
+    }
+  } finally {
+    other.remove();
+  }
+}, 120_000);
+
 test("no script turns on public access", () => {
   const files = [...globSync("{scripts,src}/**/*.{sh,ts,tsx,json}"), "justfile"];
   expect(files).toContain("scripts/install-service.sh");

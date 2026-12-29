@@ -25,6 +25,7 @@ import { mergeStage } from "./stages/merge.ts";
 import { publishStage } from "./stages/publish.ts";
 import { closeRun } from "./stages/pull-request.ts";
 import { reviewStage } from "./stages/review.ts";
+import { whenDockerRuns } from "./stages/when-docker-runs.ts";
 import type { Parts } from "./stages/work.ts";
 import { version } from "./version.ts";
 import { removeEnded, removeWorkspace } from "./workspace/folders.ts";
@@ -167,9 +168,10 @@ if (import.meta.main) {
       inside: (run, role, command) => inContainer(dir, run, role, command),
     };
     startLoop(dir, {
-      build: buildStage(parts),
-      review: reviewStage(parts),
-      fix: fixStage(parts),
+      // These begin with a container.
+      build: whenDockerRuns(buildStage(parts)),
+      review: whenDockerRuns(reviewStage(parts)),
+      fix: whenDockerRuns(fixStage(parts)),
       publish: publishStage({ dir }),
       checks: checksStage({ dir }),
       merge: mergeStage({ dir }),

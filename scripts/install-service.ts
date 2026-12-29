@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { projectsPath } from "../src/core/project.ts";
 import { dataDir, logPath, readSettings } from "../src/core/settings.ts";
-import { withFreshCheckout } from "../src/runner/projects/checkout.ts";
+import { isCloned, withFreshCheckout } from "../src/runner/projects/checkout.ts";
 import { readProject } from "../src/runner/projects/project.ts";
 import { services } from "./launchd.ts";
 
@@ -120,8 +120,8 @@ async function setUpProject(): Promise<void> {
     save(path, `${JSON.stringify([project], null, 2)}\n`, 0o600);
   }
   const project = readProject(dir);
-  // The runner sees to a clone that is there.
-  if (!existsSync(join(project.checkout, ".git"))) await withFreshCheckout(project, () => {});
+  // The runner sees to a clone that has the project in it.
+  if (!(await isCloned(project))) await withFreshCheckout(project, () => {});
 }
 
 const Served = z.object({

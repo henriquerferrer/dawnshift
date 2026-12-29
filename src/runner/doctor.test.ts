@@ -10,6 +10,7 @@ import type { Diagnosis } from "../core/contract.ts";
 import { checkUp, type Parts } from "./doctor.ts";
 import { MergeFixture } from "./merge/fixture.ts";
 import { withFreshCheckout } from "./projects/checkout.ts";
+import { gitIn } from "./projects/fixture.ts";
 
 const TOKEN = "sk-ant-oat01-a-token-that-nobody-may-see";
 const ORIGIN = "https://mini.example.ts.net";
@@ -41,6 +42,7 @@ beforeEach(async () => {
     programs: { ...fixture.programs, gh: join(service, "gh") },
     docker: async (command) => (command === "info" ? "Docker Desktop" : "33d3b6edcf98"),
     dockerSettings,
+    dockerSettingsWait: 20_000,
     checkRole: async () => {},
     missingTools: async () => [],
     askClaude: async () => "answered",
@@ -135,6 +137,17 @@ const TROUBLES: [string, () => void, string, string, string][] = [
     () => rmSync(fixture.project.checkout, { recursive: true }),
     "The project",
     "clone",
+    "just install-service",
+  ],
+  [
+    "a clone whose first download failed",
+    () => {
+      rmSync(fixture.project.checkout, { recursive: true });
+      mkdirSync(fixture.project.checkout);
+      gitIn(fixture.project.checkout, "init", "--quiet");
+    },
+    "The project",
+    "empty",
     "just install-service",
   ],
   [
@@ -421,6 +434,28 @@ test.each<[string, () => void, string, string]>([
   expect(named(all, name)).toMatchObject({ state: "note", fix: null });
   expect(named(all, name)?.says).toContain(says);
   expect(all.filter(({ state }) => state === "failed" || state === "skipped")).toEqual([]);
+});
+
+test("Docker's settings that never open are given up on, and the other checks go on", async () => {
+  // Opening a pipe that nobody writes to waits, as it may while macOS asks the owner.
+  rmSync(parts.dockerSettings);
+  execFileSync("mkfifo", [parts.dockerSettings]);
+  parts.dockerSettingsWait = 300;
+  const all = await checkUp(fixture.dir, parts);
+  expect(all.map(({ name }) => name)).toEqual(NAMES);
+  expect(named(all, "Docker at login")).toMatchObject({
+    state: "note",
+    says: expect.stringContaining("Settings > General"),
+  });
+  expect(all.filter(({ state }) => state !== "ok")).toHaveLength(1);
+}, 30_000);
+
+test("Docker Desktop that has no settings yet is a failure", async () => {
+  rmSync(parts.dockerSettings);
+  expect(named(await checkUp(fixture.dir, parts), "Docker at login")).toMatchObject({
+    state: "failed",
+    says: "Docker Desktop has no settings here yet",
+  });
 });
 
 test("sleep that is turned off for the whole system counts as off", async () => {

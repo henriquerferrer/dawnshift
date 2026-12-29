@@ -2,9 +2,10 @@
 // the logins of the service, and `dawnshift doctor` prints it. It only looks, and changes nothing.
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { readFile, statfs } from "node:fs/promises";
+import { statfs } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { type Diagnosis, Health } from "../core/contract.ts";
 import { readSettings, workDir } from "../core/settings.ts";
@@ -13,7 +14,7 @@ import { docker, IMAGE } from "./container/docker.ts";
 import { withoutLineEnd } from "./container/gate.ts";
 import { askClaude, checkRole, missingTools } from "./container/trial.ts";
 import { logIn, mayPush, PROGRAMS, type Programs } from "./merge/github.ts";
-import { PROGRAM_PATH } from "./projects/checkout.ts";
+import { isCloned, PROGRAM_PATH } from "./projects/checkout.ts";
 import { type Project, readProject, realPath } from "./projects/project.ts";
 
 const start = promisify(execFile);
@@ -26,6 +27,8 @@ export type Parts = {
   docker: (...args: string[]) => Promise<string>;
   /** Where Docker Desktop keeps its settings. */
   dockerSettings: string;
+  /** How long reading them may take, in milliseconds. */
+  dockerSettingsWait: number;
   checkRole: (dir: string, role: Role) => Promise<void>;
   missingTools: (dir: string, tools: readonly string[]) => Promise<string[]>;
   askClaude: (dir: string) => Promise<"answered" | "used_up">;
@@ -34,11 +37,15 @@ export type Parts = {
   freeSpace: (folder: string) => Promise<number>;
 };
 
+/** How long one of the small programs may take, in milliseconds. */
+const PATIENCE = 20_000;
+
 const REAL: Parts = {
   path: PROGRAM_PATH,
   programs: PROGRAMS,
   docker,
   dockerSettings: join(homedir(), "Library/Group Containers/group.com.docker/settings-store.json"),
+  dockerSettingsWait: PATIENCE,
   checkRole,
   missingTools,
   askClaude: (dir) => askClaude(dir),
@@ -54,8 +61,6 @@ const INSTALL = "run `just install-service`";
 const GB = 1024 ** 3;
 /** The room that an image, a few clones and what is built in them need, in GB. */
 const ROOM = 20;
-/** How long one of the small programs may take, in milliseconds. */
-const PATIENCE = 20_000;
 
 /** A failure with a way to fix it that is not the usual one of its check. */
 class Trouble extends Error {
@@ -108,18 +113,23 @@ export async function checkUp(dir: string, given: Partial<Parts> = {}): Promise<
     return one;
   };
 
-  await look("git", "run `brew install git`", () => checkGit(parts));
+  const git = await look("git", "run `brew install git`", () => checkGit(parts));
   const gh = await look("gh", "run `brew install gh`", () => checkGh(parts));
   await look("jq", "run `brew install jq`", () => print(parts, "jq", "--version"));
 
   let project: Project | undefined;
-  const read = await look("The project", INSTALL, async () => {
-    project = readProject(dir);
-    if (!existsSync(join(project.checkout, ".git"))) {
-      throw new Error(`Dawnshift's clone of ${project.name} is missing in ${project.checkout}`);
-    }
-    return `${project.name}, in ${project.checkout}`;
-  });
+  const read = await look(
+    "The project",
+    INSTALL,
+    async () => {
+      project = readProject(dir);
+      const { name, checkout } = project;
+      if (await isCloned(project)) return `${name}, in ${checkout}`;
+      const state = existsSync(join(checkout, ".git")) ? "empty" : "missing";
+      throw new Error(`Dawnshift's clone of ${name} in ${checkout} is ${state}`);
+    },
+    git,
+  );
   const known = () => project as Project;
   const login = await look(
     "The GitHub login",
@@ -254,19 +264,18 @@ async function checkGh(parts: Parts): Promise<string> {
 const AT_LOGIN = "Start Docker Desktop when you sign in to your computer";
 const WHERE = "under Settings > General";
 
-async function startsAtLogin({ dockerSettings }: Parts, system: string): Promise<Found> {
+async function startsAtLogin(
+  { dockerSettings, dockerSettingsWait }: Parts,
+  system: string,
+): Promise<Found> {
   if (system && system !== "Docker Desktop") {
     return { note: `${system} is not Docker Desktop: see to it that it starts when you log in` };
   }
   let text: string;
   try {
-    // macOS may ask the owner first whether the runner can read another app's file.
-    text = await readFile(dockerSettings, {
-      encoding: "utf8",
-      signal: AbortSignal.timeout(PATIENCE),
-    });
+    text = await readOthersFile(dockerSettings, dockerSettingsWait);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if ((error as { stderr?: string }).stderr?.includes("No such file")) {
       throw new Error("Docker Desktop has no settings here yet", { cause: error });
     }
     return {
@@ -275,6 +284,19 @@ async function startsAtLogin({ dockerSettings }: Parts, system: string): Promise
   }
   if (JSON.parse(text).AutoStart === true) return "Docker Desktop starts when you log in";
   throw new Error("Docker Desktop does not start when you log in");
+}
+
+/**
+ * Reads another app's file. macOS may ask the owner first whether the runner can do that, and until
+ * somebody answers, opening the file waits. Node cannot call that off, so another process does it.
+ */
+async function readOthersFile(path: string, longest: number): Promise<string> {
+  const options = { env: { LC_ALL: "C" }, timeout: longest, killSignal: "SIGKILL" } as const;
+  // Not every process that waits for the system ends when it is killed.
+  const late = pause(longest, undefined, { ref: false }).then(() => {
+    throw new Error("it took too long");
+  });
+  return (await Promise.race([start("/bin/cat", [path], options), late])).stdout;
 }
 
 function checkToken(path: string): string {

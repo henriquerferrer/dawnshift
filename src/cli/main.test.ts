@@ -5,14 +5,15 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { saveSubscription, subscriptions } from "../core/alerts.ts";
 import { answerCommand, claimCommand } from "../core/commands.ts";
 import type { CommandAnswer, Diagnosis } from "../core/contract.ts";
 import { type Db, openDb, write } from "../core/db/open.ts";
 import { listDevices, pairDevice } from "../core/devices.ts";
 import { beat } from "../core/runner-status.ts";
-import { databasePath, logPath } from "../core/settings.ts";
+import { databasePath, logPath, type Settings } from "../core/settings.ts";
+import { doctor as checkUp } from "./doctor.ts";
 
 let dir: string;
 
@@ -265,6 +266,27 @@ test("doctor says so when the runner dies during the checks", async () => {
     status: 1,
   });
   db.close();
+}, 60_000);
+
+test("doctor does not say that a runner has stopped when it is only slow", async () => {
+  const db = openDb(databasePath(dir), "normal");
+  const beats = setInterval(() => beat(db, "1"), 1000);
+  const said = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    beat(db, "1");
+    const failed = checkUp(db, dir, { port: 1 } as Settings, 500);
+    await expect.poll(() => claimCommand(db)).toMatchObject({ kind: "doctor" });
+    expect(await failed).toBe(2);
+    const text = said.mock.calls.join("\n");
+    expect(text).toMatch(/FAILED +The runner: it is running, but .*not finish/);
+    expect(text).not.toMatch(/The runner: .*stopped/);
+    expect(text).toContain(logPath(dir, "runner"));
+    expect(text).toMatch(/Fix: run `dawnshift doctor` again/);
+  } finally {
+    clearInterval(beats);
+    said.mockRestore();
+    db.close();
+  }
 }, 60_000);
 
 test("doctor names the settings file when it cannot be used", () => {

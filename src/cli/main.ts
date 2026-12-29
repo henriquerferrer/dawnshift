@@ -66,7 +66,7 @@ async function testAlert(): Promise<void> {
   try {
     // It gives up on a push service sooner than this.
     const end = await ask(db, "test_alert", PATIENCE);
-    if (!end) {
+    if (end === "gone" || end === "late") {
       return fail("The runner has not answered, so it is not known whether anything was sent.");
     }
     if (end === "withdrawn") return fail("The runner is not answering, so nothing was sent.");

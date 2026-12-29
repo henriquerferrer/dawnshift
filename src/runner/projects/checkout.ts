@@ -250,6 +250,16 @@ function isHeld(lease: string): boolean {
   }
 }
 
+/**
+ * Whether the clone is there with the project in it. A first download that failed leaves one that is
+ * empty. This only reads, so it needs no turn.
+ */
+export async function isCloned(project: Project): Promise<boolean> {
+  if (!existsSync(join(project.checkout, ".git"))) return false;
+  const commit = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+  return (await runIn(project, "git", commit)).status === 0;
+}
+
 async function freshen(project: Project): Promise<void> {
   const { checkout, repo, defaultBranch } = project;
   const own = join(checkout, ".git");
