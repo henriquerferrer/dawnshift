@@ -252,6 +252,28 @@ const breaks = () => {
   put(fixture.in("build/repo"), { ".git/config": "[core\n" });
 };
 
+/** Takes both sides of a merge of the owner's one by one, and leaves out what one of them brought. */
+const undoesHalf = () => {
+  const { origin } = fixture;
+  const first = fixture.commit({ "a.txt": "one\n" });
+  gitIn(origin, "checkout", "--quiet", "-b", "side", "HEAD~1");
+  const side = fixture.commit({ ".github/workflows/ci.yml": "on: push\n" });
+  gitIn(origin, "checkout", "--quiet", "main");
+  gitIn(origin, "merge", "--quiet", "--no-edit", "side");
+  const clone = fixture.in("build/repo");
+  gitIn(clone, "fetch", "--quiet", origin, "main");
+  gitIn(clone, "merge", "--quiet", "--ff-only", first);
+  gitIn(clone, "merge", "--quiet", "--no-edit", "--strategy=ours", side);
+  fixture.build({ "app.txt": "one\n", ...DONE });
+};
+/** Meanwhile the owner begins the default branch anew, with the same files. */
+const ownerStartsAnew = () => {
+  fixture.build({ "app.txt": "one\n", ...DONE });
+  gitIn(fixture.origin, "checkout", "--quiet", "--orphan", "anew");
+  gitIn(fixture.origin, "commit", "--quiet", "--message", "anew");
+  gitIn(fixture.origin, "branch", "--move", "--force", "main");
+};
+
 test.each<[string, () => unknown, string]>([
   ["there is no new commit", () => {}, "There is no new commit"],
   ["a file is not committed", leaves("left.txt"), "?? left.txt"],
@@ -305,6 +327,16 @@ test.each<[string, () => unknown, string]>([
       gitIn(fixture.in("build/repo"), "checkout", "--quiet", "--detach");
     },
     `No branch is checked out, and not ${BRANCH}`,
+  ],
+  [
+    "the branch last met the default branch in two places",
+    undoesHalf,
+    "It is not clear where the branch left `main`. Merge `origin/main` into it.",
+  ],
+  [
+    "the branch and the default branch have no commit in common",
+    ownerStartsAnew,
+    "It is not clear where the branch left `main`. Merge `origin/main` into it.",
   ],
   ["git would refuse a commit", spoils, "contains '.git'"],
   ["git cannot read the clone", breaks, "bad config line 1"],
