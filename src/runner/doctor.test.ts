@@ -185,6 +185,16 @@ const TROUBLES: [string, () => void, string, string, string][] = [
     "open Docker Desktop",
   ],
   [
+    "a Docker that is off, of a version whose `docker info` ends well all the same",
+    () =>
+      Object.assign(parts, {
+        docker: async (command: string) => (command === "info" ? "" : "33d3b6edcf98"),
+      }),
+    "Docker",
+    "Docker is not running",
+    "open Docker Desktop",
+  ],
+  [
     "no Docker",
     () => Object.assign(parts, { docker: fails("Docker is not installed") }),
     "Docker",

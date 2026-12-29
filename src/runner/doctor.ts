@@ -162,6 +162,8 @@ export async function checkUp(dir: string, given: Partial<Parts> = {}): Promise<
       if (!message.includes("not installed")) throw error;
       throw new Trouble(message, "install Docker Desktop from docker.com, and open it");
     }
+    // Version 28 of `docker info` ends well when Docker is off, and prints nothing here.
+    if (!system) throw new Error("Docker is not running");
     return `${system} is running`;
   });
   await look("Docker at login", `turn on "${AT_LOGIN}" in Docker Desktop, ${WHERE}`, () =>

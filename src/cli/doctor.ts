@@ -1,5 +1,4 @@
 // `dawnshift doctor`: whether both programs answer, and what the runner's checks find.
-import { request } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 import { z } from "zod";
 import { readAnswer, sendCommand, settleCommand } from "../core/commands.ts";
@@ -67,6 +66,9 @@ function stopped(dir: string, program: "app" | "runner", says: string): Diagnosi
 }
 
 async function checkApp(dir: string, { port, origin }: Settings): Promise<Diagnosis> {
+  // Loaded here, because Node can print a warning about colors when it loads this, and the other
+  // commands do without it.
+  const { request } = await import("node:http");
   const says = await new Promise<string | undefined>((done) => {
     // The app refuses each other address than its own.
     const headers = origin ? { host: new URL(origin).host } : {};
