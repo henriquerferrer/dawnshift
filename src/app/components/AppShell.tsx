@@ -19,6 +19,8 @@ type Props = {
   waiting?: number | undefined;
   /** Given when what needs the owner could not be read. Reads it again. */
   onReadWaiting?: (() => void) | undefined;
+  /** The screen is the run that Runs leads to, so Runs adds no step to go Back through. */
+  onRunToShow?: boolean;
   /** The screen. Its title and its place in the navigation come from its route's `staticData`. */
   children: ReactNode;
 };
@@ -30,6 +32,7 @@ export function AppShell({
   onReadRunner,
   waiting = 0,
   onReadWaiting,
+  onRunToShow = false,
   children,
 }: Props) {
   const screen = useMatches({ select: screenOf });
@@ -47,7 +50,7 @@ export function AppShell({
   const readAgain = !reconnecting && (unread || onReadRunner);
   return (
     <div className={nav === "none" ? "" : "wide:pl-sidebar"}>
-      {nav !== "none" && <Navigation current={nav} waiting={waiting} />}
+      {nav !== "none" && <Navigation current={nav} waiting={waiting} onRunToShow={onRunToShow} />}
       <main
         className={`mx-auto max-w-column px-gutter pt-5 wide:px-gutter-wide wide:pt-8 ${
           nav === "none" ? "pb-10" : "pb-bar"
@@ -58,7 +61,18 @@ export function AppShell({
         </h1>
         {/* It stays in sight on a long page. */}
         <div className="sticky top-2 z-10 mt-4">
-          <Notice action={readAgain && <Retry onRetry={readAgain} />}>{trouble}</Notice>
+          <Notice
+            action={
+              readAgain && (
+                <Retry
+                  onRetry={readAgain}
+                  about={`reading ${unread ? "what waits for you" : "whether the runner answers"}`}
+                />
+              )
+            }
+          >
+            {trouble}
+          </Notice>
         </div>
         <div className="mt-4 mb-6">{children}</div>
         <ScreenStatus status={screen?.status} />
@@ -77,7 +91,9 @@ function ScreenStatus({ status }: { status: string | undefined }) {
   );
 }
 
-function Navigation({ current, waiting }: { current: Entry | undefined; waiting: number }) {
+type NavigationProps = { current: Entry | undefined; waiting: number; onRunToShow: boolean };
+
+function Navigation({ current, waiting, onRunToShow }: NavigationProps) {
   const entry = (name: Entry, words: string, icon: string, count = 0) => ({
     // The router marks a link by its address; this goes by what the screen says of itself.
     "aria-current": name === current ? ("page" as const) : undefined,
@@ -109,7 +125,7 @@ function Navigation({ current, waiting }: { current: Entry | undefined; waiting:
     >
       <p className="hidden px-3 pb-4 text-reading font-semibold wide:block">Dawnshift</p>
       <Link to="/waiting" {...entry("waiting", "Waiting", INBOX, waiting)} />
-      <Link to="/runs" {...entry("runs", "Runs", RUN)} />
+      <Link to="/runs" replace={onRunToShow} {...entry("runs", "Runs", RUN)} />
       <Link {...PROJECT} {...entry("project", "Project", FOLDER)} />
     </nav>
   );

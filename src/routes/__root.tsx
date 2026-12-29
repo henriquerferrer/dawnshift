@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AppShell } from "../app/components/AppShell.tsx";
+import { runToShowQuery } from "../app/functions/runs.ts";
 import { runnerQuery } from "../app/functions/status.ts";
 import { waitingQuery } from "../app/functions/waiting.ts";
 import { followChanges } from "../app/live.ts";
@@ -47,6 +48,13 @@ function Root() {
   const inside = useMatches({ select: (matches) => screenOf(matches)?.staticData.nav !== "none" });
   const { data: runner, isError, refetch } = useQuery({ ...runnerQuery, enabled: inside });
   const waiting = useQuery({ ...waitingQuery, enabled: inside });
+  const shownRun = useMatches({
+    select: (matches) => {
+      const screen = screenOf(matches);
+      return screen?.routeId === "/runs/$id" ? screen.params.id : undefined;
+    },
+  });
+  const runToShow = useQuery({ ...runToShowQuery, enabled: shownRun !== undefined });
   const [connected, setConnected] = useState(true);
   useEffect(() => {
     if (!inside) return;
@@ -69,6 +77,7 @@ function Root() {
           onReadRunner={inside && isError ? () => void refetch() : undefined}
           waiting={waiting.data && waiting.data.questions.length + waiting.data.stuck.length}
           onReadWaiting={inside && waiting.isError ? () => void waiting.refetch() : undefined}
+          onRunToShow={shownRun !== undefined && shownRun === String(runToShow.data)}
         >
           <Outlet />
         </AppShell>

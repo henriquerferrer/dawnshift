@@ -81,6 +81,17 @@ async function send(page: Page, press: () => Promise<void>): Promise<void> {
   await page.waitForLoadState("networkidle");
 }
 
+/** Makes the browser one that does not know `overflow-anchor`, as Safari is. */
+async function keepNoPlace(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    CSS.supports = () => false;
+    addEventListener("DOMContentLoaded", () => {
+      document.documentElement.style.setProperty("overflow-anchor", "none");
+      document.body.style.setProperty("overflow-anchor", "none");
+    });
+  });
+}
+
 /** What a run needs besides its status for the database to take it. */
 const COLUMNS: Record<Status, Partial<Run>> = {
   running: {},
@@ -201,16 +212,7 @@ for (const how of ["the browser keeps the place", "the page keeps it, as in Safa
     page,
   }) => {
     test.setTimeout(60_000);
-    if (how.includes("Safari")) {
-      // As in a browser that does not know this property.
-      await page.addInitScript(() => {
-        CSS.supports = () => false;
-        addEventListener("DOMContentLoaded", () => {
-          document.documentElement.style.setProperty("overflow-anchor", "none");
-          document.body.style.setProperty("overflow-anchor", "none");
-        });
-      });
-    }
+    if (how.includes("Safari")) await keepNoPlace(page);
     let end: (outcome: Outcome) => void = () => {};
     let note: (text: string) => void = () => {};
     const work = (_: Run, ctx: { note: (text: string, detail?: string) => void }) =>
@@ -265,6 +267,38 @@ for (const how of ["the browser keeps the place", "the page keeps it, as in Safa
     await expect(events(page).first()).toContainText("Merged");
     await stays();
     await notReloaded();
+  });
+}
+
+for (const how of ["the browser keeps the place", "the page keeps it, as in Safari"]) {
+  test(`a run that ends leaves the reader in place when Stop had the focus: ${how}`, async ({
+    app,
+    db,
+    page,
+  }) => {
+    if (how.includes("Safari")) await keepNoPlace(page);
+    const id = addRun(db);
+    for (let number = 1; number <= 25; number++) addEvent(db, id, "note", `Step ${number}`);
+    await page.setViewportSize({ width: 390, height: 700 });
+    await open(app, page);
+    await stop(page).click();
+    await dialog(page).getByRole("button", { name: "Cancel" }).click();
+    await expect(stop(page)).toBeFocused();
+
+    await page.mouse.move(195, 350);
+    await page.mouse.wheel(0, 900);
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(900);
+    const reading = events(page).filter({ hasText: /Step 15/ });
+    await expect(reading).toBeInViewport();
+    await expect(stop(page)).not.toBeInViewport();
+    const place = async () => (await reading.boundingBox())?.y ?? Number.NaN;
+    const before = await place();
+
+    changeRun(db, id, { status: "merged", stage: "merge", ended_at: Date.now() });
+    await expect(status(page)).toContainText("Merged");
+    await expect(stop(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+    expect(Math.abs((await place()) - before)).toBeLessThan(2);
   });
 }
 
@@ -555,6 +589,63 @@ test("/runs says when there is no run, and leads to Project", async ({ app, db: 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Project");
 });
 
+test("/runs without a run leads on to the first one when it starts", async ({ app, db, page }) => {
+  await open(app, page, "/waiting");
+  await page.getByRole("link", { name: "Runs" }).click();
+  await expect(main(page)).toContainText("No runs yet.");
+  await main(page).getByRole("link", { name: "Open the project" }).focus();
+  addRun(db);
+  await expect(page).toHaveURL(`${app.url}/runs/1`);
+  await expect(status(page)).toContainText("Running");
+  await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL(`${app.url}/waiting`);
+});
+
+test("/runs that cannot be read again says so, and Retry leads on", async ({ app, db, page }) => {
+  test.setTimeout(60_000);
+  await open(app, page, "/runs");
+  let fails = true;
+  await page.route(FUNCTIONS, (route) =>
+    fails ? route.fulfill({ status: 500 }) : route.fallback(),
+  );
+  addRun(db);
+  const unread = main(page).getByText("Whether there is a run could not be read again.");
+  await expect(unread).toBeVisible({ timeout: 20_000 });
+  await checkLayout(page, "runs");
+  fails = false;
+  await button(page, "Retry").last().press("Enter");
+  await expect(page).toHaveURL(`${app.url}/runs/1`);
+  await expect(status(page)).toContainText("Running");
+});
+
+test("Runs, pressed on the run that it leads to, adds nothing to go Back through", async ({
+  app,
+  db,
+  page,
+}) => {
+  addRun(db, { status: "stopped", ended_at: Date.now() });
+  addRun(db);
+  await open(app, page, "/waiting");
+  const runs = page.getByRole("link", { name: "Runs" });
+  await runs.click();
+  await expect(status(page)).toContainText("Running");
+  await page.waitForLoadState("networkidle");
+  await runs.click();
+  await expect(page).toHaveURL(`${app.url}/runs/2`);
+  await page.waitForLoadState("networkidle");
+  await page.goBack();
+  await expect(page).toHaveURL(`${app.url}/waiting`);
+
+  // From another run it is a step like any other.
+  await page.goto(`${app.url}/runs/1`);
+  await page.waitForLoadState("networkidle");
+  await runs.click();
+  await expect(page).toHaveURL(`${app.url}/runs/2`);
+  await page.goBack();
+  await expect(page).toHaveURL(`${app.url}/runs/1`);
+});
+
 for (const address of ["/runs/2", "/runs/abc", "/runs/99999999999999999999"]) {
   test(`${address} says that there is no such run, and leads to Project`, async ({
     app,
@@ -638,6 +729,29 @@ test("a run that cannot be read again keeps what it showed and offers Retry", as
   await expect(unread).toHaveCount(0);
   await expect(status(page)).toContainText("Reviewing");
   await expect(focused(page)).toBeVisible();
+});
+
+test("on a stuck run that cannot be read again, each way to retry has a name of its own", async ({
+  app,
+  db,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const id = getStuck(db, "the tests need a database");
+  await open(app, page);
+  await page.route(FUNCTIONS, (route) => route.fulfill({ status: 500 }));
+  changeRun(db, id, { reason: "another reason" });
+  await expect(main(page).getByText("This run could not be read again.")).toBeVisible({
+    timeout: 20_000,
+  });
+  // The third is the shell's.
+  await expect(main(page).getByRole("button", { name: /^Retry/ })).toHaveCount(3, {
+    timeout: 20_000,
+  });
+  await expect(button(page, "Retry reading the run")).toBeVisible();
+  await expect(button(page, "Retry reading what waits for you")).toBeVisible();
+  await expect(retry(page)).toHaveCount(1);
+  await checkLayout(page, "runs");
 });
 
 test("the longest texts fit at 360px", async ({ app, db, page }) => {

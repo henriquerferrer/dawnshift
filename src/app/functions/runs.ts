@@ -60,6 +60,11 @@ export const getRunToShow = createServerFn({ method: "GET" }).handler(
   () => runToShow(appDb()) ?? null,
 );
 
+export const runToShowQuery = queryOptions({
+  queryKey: ["run", "to show"],
+  queryFn: () => getRunToShow(),
+});
+
 /** Asks the runner to stop a run. Returns the command's id. */
 export const stopRun = createServerFn({ method: "POST" })
   .validator(RunId)

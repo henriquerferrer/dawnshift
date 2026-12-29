@@ -1,5 +1,5 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { Link, useHydrated } from "@tanstack/react-router";
+import { Link, Navigate, useHydrated } from "@tanstack/react-router";
 import { type ReactNode, useId, useRef, useState } from "react";
 import type { EventKind, Stage, Status } from "../../core/contract.ts";
 import type { RunEvent } from "../../core/runs.ts";
@@ -17,7 +17,7 @@ import { Notice } from "../components/ui/Notice.tsx";
 import { StageIcon } from "../components/ui/StageIcon.tsx";
 import { Tag } from "../components/ui/Tag.tsx";
 import { useKeptFocus } from "../focus.ts";
-import { type RunView, retryRun, runQuery, stopRun } from "../functions/runs.ts";
+import { type RunView, retryRun, runQuery, runToShowQuery, stopRun } from "../functions/runs.ts";
 import { PROJECT } from "../route-data.ts";
 
 /** What happens in a run, with the ways to stop it and to try again. */
@@ -31,8 +31,45 @@ export function NoRun() {
   return <EmptyState action={<ToProject />}>There is no run at this address.</EmptyState>;
 }
 
+/** Leads on to the first run when it starts. */
 export function NoRuns() {
-  return <EmptyState action={<ToProject />}>No runs yet.</EmptyState>;
+  const { data: id, isError, refetch } = useSuspenseQuery(runToShowQuery);
+  const part = useRef<HTMLDivElement>(null);
+  const focus = useKeptFocus(part, () => null);
+  return (
+    <div ref={part} {...focus}>
+      <Unread onReadAgain={isError ? () => void refetch() : undefined}>
+        Whether there is a run could not be read again.
+      </Unread>
+      {id === null ? (
+        <EmptyState action={<ToProject />}>No runs yet.</EmptyState>
+      ) : (
+        <Navigate to="/runs/$id" params={{ id: String(id) }} replace />
+      )}
+    </div>
+  );
+}
+
+type UnreadProps = {
+  /** Given when a read failed. Tries once more. */
+  onReadAgain: (() => void) | undefined;
+  /** What goes behind "Retry" for a screen reader. */
+  about?: string | undefined;
+  children: string;
+};
+
+/** Says that what is on screen could not be read again. Without a failure it takes no room. */
+function Unread({ onReadAgain, about, children }: UnreadProps) {
+  return (
+    <div className={onReadAgain && "pb-5"}>
+      <Notice
+        kind="needs-you"
+        action={onReadAgain && <Retry onRetry={onReadAgain} about={about} />}
+      >
+        {onReadAgain && children}
+      </Notice>
+    </div>
+  );
 }
 
 function ToProject() {
@@ -92,11 +129,13 @@ function Shown({ view, onReadAgain }: ShownProps) {
   return (
     <KeepsPlace>
       <div ref={top} {...focus} className="flex flex-col">
-        <div className={onReadAgain && "pb-5"}>
-          <Notice kind="needs-you" action={onReadAgain && <Retry onRetry={onReadAgain} />}>
-            {onReadAgain && "This run could not be read again. What you see may be out of date."}
-          </Notice>
-        </div>
+        {/* A stuck run has a Retry of its own, which is for the runner. */}
+        <Unread
+          onReadAgain={onReadAgain}
+          about={status === "stuck" ? "reading the run" : undefined}
+        >
+          This run could not be read again. What you see may be out of date.
+        </Unread>
         <section aria-labelledby={heading}>
           <header className="flex flex-col gap-4">
             <div className="flex items-start gap-3">
