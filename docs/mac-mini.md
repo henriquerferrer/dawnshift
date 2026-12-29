@@ -48,7 +48,7 @@ device that you removed stay as you left them.
 
 - Do not run `git pull` before it. As long as the services run from your own copy, which they do until the
   first update, that changes the version that a bad update goes back to. `just update` then refuses, and
-  says what to do.
+  says what to do. It also refuses to undo an update that was cut off until your copy is as it was.
 - Run it in the same copy of the repository as before. The services do not use that copy after the first
   update, and it is not changed. `just install-service` there installs the version that runs again.
 - After an update, use `dawnshift doctor` and not `just doctor`, which would look with the old copy.

@@ -72,6 +72,8 @@ beforeAll(async () => {
   caduceus.commit(item("F1.1"));
   const described = JSON.parse(text("scripts/caduceus.json"));
   gitIn(origin, "init", "--quiet", "-b", "trunk");
+  // Otherwise git can pack the files of a commit in the background while they are being cloned.
+  gitIn(origin, "config", "maintenance.auto", "false");
   good = release({
     ".gitignore": "node_modules\n.output\n.tanstack\n",
     "scripts/caduceus.json": JSON.stringify({ ...described, repo: caduceus.origin }),
@@ -226,6 +228,52 @@ test("an update that could not be undone, because the copy that runs was changed
     "src/core/db/migrations/index.ts": migrations,
   });
 }, 120_000);
+
+/** Runs an update, and kills it while the new version is on trial. */
+async function killedUpdate(): Promise<void> {
+  const program = spawn("bash", ["scripts/update.sh"], { cwd: copy, env: mac.env, detached: true });
+  await expect.poll(onTrial, { timeout: 60_000 }).toBe(true);
+  await expect.poll(() => Object.keys(mac.services).length, { timeout: PATIENCE }).toBe(2);
+  process.kill(-(program.pid as number), "SIGKILL");
+  await once(program, "exit");
+  expect(onTrial()).toBe(true);
+}
+
+test("an update that was killed is not undone with a copy that was changed since, and can be after that", async () => {
+  const { files } = installed();
+  const start = text("scripts/start-app.ts");
+  const migrations = text("src/core/db/migrations/index.ts");
+  const bad = release({ "scripts/start-app.ts": BROKEN, ...addsATable() });
+  await killedUpdate();
+  // Its runner is the one that changes the tables here.
+  await expect.poll(async () => (await versions())[1], { timeout: PATIENCE }).toBe(bad);
+  gitIn(copy, "fetch", "--quiet");
+  gitIn(copy, "checkout", "--quiet", "origin/trunk");
+
+  const [before, calls] = [installed(), mac.calls.length];
+  const refused = await update();
+  expect(refused.status).toBe(1);
+  const old = good.replace(/.*\+/, "");
+  expect(refused.output).toContain(`git checkout ${old}`);
+  expect(refused.output).not.toContain("is undone");
+  expect(mac.calls.slice(calls).filter((call) => /^launchctl boot/.test(call))).toEqual([]);
+  expect(installed()).toEqual(before);
+  expect(onTrial()).toBe(true);
+  const kept = new Database(inData("before-update.db"), { readonly: true });
+  expect(schemaVersion(kept)).toBe(MIGRATIONS.length);
+  kept.close();
+
+  // What it says to do works.
+  gitIn(copy, "checkout", "--quiet", old);
+  const { output, status } = await update();
+  expect(status).toBe(1);
+  expect(output).toContain("The earlier update is undone");
+  expect(installed().files).toEqual(files);
+  await bothRun(good);
+  expect(read("PRAGMA user_version")).toBe(MIGRATIONS.length);
+  expect(onTrial()).toBe(false);
+  release({ "scripts/start-app.ts": start, "src/core/db/migrations/index.ts": migrations });
+}, 180_000);
 
 test("an update during a run lets it carry on, in a container from the new image", async () => {
   await bothRun(good);
@@ -445,12 +493,7 @@ test("an update whose runner does not start is undone, and what the owner took b
 test("an update that was killed half way is undone by the next one", async () => {
   const { files } = installed();
   release({ "scripts/start-app.ts": BROKEN });
-  const program = spawn("bash", ["scripts/update.sh"], { cwd: copy, env: mac.env, detached: true });
-  await expect.poll(onTrial, { timeout: 60_000 }).toBe(true);
-  await expect.poll(() => Object.keys(mac.services).length, { timeout: PATIENCE }).toBe(2);
-  process.kill(-(program.pid as number), "SIGKILL");
-  await once(program, "exit");
-  expect(onTrial()).toBe(true);
+  await killedUpdate();
 
   const install = await mac.run(copy, "bash", "scripts/install-service.sh");
   expect(install.status).toBe(1);
@@ -474,7 +517,7 @@ async function cutOff(root: string): Promise<void> {
     mode: statSync(path).mode & 0o777,
   }));
   await copyDatabase(databasePath(mac.dataDir), inData("before-update.db"));
-  writeFileSync(updatePath(mac.dataDir), JSON.stringify({ root, files }));
+  writeFileSync(updatePath(mac.dataDir), JSON.stringify({ root, version: good, files }));
 }
 
 test("the copy of the database is kept while the version before does not answer", async () => {

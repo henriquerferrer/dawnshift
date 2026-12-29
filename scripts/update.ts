@@ -48,6 +48,8 @@ const [node = process.execPath, ...options] = process.argv.slice(2);
 const Before = z.object({
   /** The copy of Dawnshift that ran. */
   root: z.string(),
+  /** Its version. A `git pull` in that folder makes it another one, which cannot undo the update. */
+  version: z.string(),
   /** The launchd files and the command, as they were. */
   files: z.array(z.object({ path: z.string(), file: z.string(), mode: z.int() })),
 });
@@ -103,20 +105,25 @@ function look<T>(path: string, fn: (db: Db) => T): T {
   }
 }
 
+/** What makes this copy of Dawnshift that version again, to be typed in its folder. */
+function checkout(version: string): string | undefined {
+  const commit = /\+([0-9a-f]+)$/.exec(version)?.[1];
+  return commit && `\`git checkout ${commit} && pnpm install --frozen-lockfile\``;
+}
+
 /**
  * Throws when an update could not be undone: this copy of Dawnshift is what an undo starts again, so
  * it has to be what runs now. A `git pull` in it makes it another version, beside the old build.
+ * Returns its version.
  */
-async function checkWayBack(dir: string): Promise<void> {
+async function checkWayBack(dir: string): Promise<string> {
   const here = version();
   const now = await versions(dir);
   const other = [now.app, now.runner].find((one) => one !== undefined && one !== here);
   const isOlder = look(databasePath(dir), schemaVersion) < MIGRATIONS.length;
-  if (!other && !isOlder) return;
-  const commit = /\+([0-9a-f]+)$/.exec(other ?? "")?.[1];
-  const back = commit
-    ? `, or go back with \`git checkout ${commit} && pnpm install --frozen-lockfile\` there and run this again`
-    : "";
+  if (!other && !isOlder) return here;
+  const typed = checkout(other ?? "");
+  const back = typed ? `, or go back with ${typed} there and run this again` : "";
   throw new Error(
     `${ROOT} was changed: it is ${here} now, and what the services started from it is ${other ?? "older"}. So a bad update could not be undone.\nRun \`just install-service\` there to install what it is now${back}.`,
   );
@@ -204,11 +211,12 @@ async function update(dir: string): Promise<void> {
     );
   }
   let next: Awaited<ReturnType<typeof prepare>>;
+  let current: string;
   try {
     console.log(`Building the newest version in ${folder}. Dawnshift goes on meanwhile.`);
     next = await prepare(dir, repository, folder);
     // That took minutes.
-    await checkWayBack(dir);
+    current = await checkWayBack(dir);
     refuseOtherCommand(path);
   } catch (error) {
     tidy(dir);
@@ -225,7 +233,8 @@ async function update(dir: string): Promise<void> {
       file: readFileSync(path, "utf8"),
       mode: statSync(path).mode & 0o777,
     }));
-    save(updatePath(dir), JSON.stringify({ root: ROOT, files } satisfies Before), 0o600);
+    const saved: Before = { root: ROOT, version: current, files };
+    save(updatePath(dir), JSON.stringify(saved), 0o600);
   } catch (error) {
     startAgain(dir);
     removeCopy(dir);
@@ -275,7 +284,13 @@ async function untilHealthy(dir: string, version: string, since: number): Promis
 /** Goes back to the version that is in `updatePath`, which is this one. Can be done again. */
 async function undo(dir: string): Promise<void> {
   try {
-    const { files } = before(dir);
+    const { files, version: old } = before(dir);
+    const here = version();
+    if (here !== old) {
+      throw new Error(
+        `${ROOT} was changed: it is ${here} now, and the version before the update is ${old}. Go back to that with ${checkout(old)} there.`,
+      );
+    }
     await stopBoth(dir);
     // Before the database, so that the command leads to the version that can use it.
     for (const { path, file, mode } of files) save(path, file, mode);
@@ -352,7 +367,7 @@ async function main(): Promise<void> {
   holdLock(updateLock(dir), "Another update or an install is under way.");
   if (isUnfinished()) {
     finishWhatever();
-    console.log("An earlier update did not finish, so that is undone first.");
+    console.log("An earlier update did not finish. Undoing that first.");
     await undo(dir);
     throw new Error("The earlier update is undone. Run this again to update.");
   }

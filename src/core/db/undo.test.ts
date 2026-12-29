@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { saveAlerts } from "../../runner/push/alerts.ts";
 import { sendAnswer } from "../../runner/questions.ts";
@@ -312,4 +313,16 @@ test("nothing is changed when what the owner took back cannot be read", async ()
   expect(() => putBack(path, copy)).toThrow(/devices/);
   db = openDb(path, "normal", LATER);
   expect(db.prepare("SELECT count(*) FROM gadgets").pluck().get()).toBe(1);
+});
+
+test("a copy from an older version than this one is not changed, and not put back", async () => {
+  db.close();
+  rmSync(path);
+  openDb(path, "normal", MIGRATIONS.slice(0, -1)).close();
+  await copyDatabase(path, copy);
+  expect(() => putBack(path, copy)).toThrow(/older version/);
+  const kept = new Database(copy, { readonly: true });
+  expect(schemaVersion(kept)).toBe(MIGRATIONS.length - 1);
+  kept.close();
+  db = openDb(path, "normal");
 });

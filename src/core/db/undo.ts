@@ -31,7 +31,8 @@ export function removeDatabase(path: string): void {
 export function putBack(path: string, copy: string): void {
   // `openDb` would make an empty one.
   if (!existsSync(copy)) throw new Error(`${copy} is gone`);
-  const before = openDb(copy, "normal");
+  // The copy is the way back, so its tables stay as they are.
+  const before = openDb(copy, "normal", undefined, { mayUpgrade: false });
   try {
     const now = new Database(path, { fileMustExist: true, timeout: PATIENCE });
     try {
