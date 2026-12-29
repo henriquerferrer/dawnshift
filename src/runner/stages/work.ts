@@ -10,6 +10,7 @@ import type { Outcome } from "../loop/machine.ts";
 import { git, withFreshCheckout } from "../projects/checkout.ts";
 import {
   type Command,
+  checkedOut,
   type Inside,
   lastMet,
   Refused,
@@ -96,7 +97,7 @@ export async function work<T>(
       resume: session,
       answer,
       signal: ctx.signal,
-      ...(back !== null && { message: comesBack(back) }),
+      ...(back !== null && { message: comesBack(back, branchOf(run)) }),
     });
     const ending = await follow(events, {
       note: ctx.note,
@@ -130,11 +131,16 @@ function ofThisStage(events: RunEvent[], { stage }: Run): RunEvent[] {
   return events.slice(events.findLastIndex((event) => event.stage !== stage) + 1);
 }
 
-const comesBack = (reason: string) => `Dawnshift looked at your work and cannot take it like this:
+const comesBack = (
+  reason: string,
+  branch: string,
+) => `Dawnshift looked at your work and cannot take it like this:
 
 ${reason}
 
-Put that right, in new commits. Then hand in the whole result again, with what you handed in before. \
+Put that right on the branch ${branch} in your clone, the only one that Dawnshift takes commits from. \
+Do not change the commits that are in \`origin/\`: add new ones. Then hand in the whole result \
+again, with what you handed in before. \
 When it cannot be put right, say why in the summary. Your work comes back only once: if this is still \
 so the next time, the owner has to look at it.`;
 
@@ -148,6 +154,11 @@ async function lookAt(
 ): Promise<string[]> {
   const left = await uncommitted(run, inside);
   const problems = left.length > 0 ? [`Not everything is committed:\n${firstOf(left)}`] : [];
+  // The commits may be on that one, and the next agent would start there.
+  const [now, branch] = [await checkedOut(run, inside), branchOf(run)];
+  if (now !== branch) {
+    problems.push(`${now || "No branch"} is checked out, and not ${branch}.`);
+  }
   let commit: string;
   try {
     commit = await takeOut(dir, run, inside);

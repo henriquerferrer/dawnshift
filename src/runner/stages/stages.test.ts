@@ -1,5 +1,6 @@
 // The stages that agents work in, one after the other in the real loop. The agents are scripts, and
 // their container is only a process.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -230,6 +231,21 @@ const amends = () => {
   gitIn(repo, "branch", "--force", BRANCH);
   gitIn(repo, "checkout", "--quiet", BRANCH);
 };
+/** As in a project whose branches have names of their own. */
+const renames = () => {
+  fixture.build({ "app.txt": "one\n", ...DONE });
+  gitIn(fixture.in("build/repo"), "branch", "--move", "feat/x");
+};
+/** Commits a file with the name of git's own folder, which `git add` does not take, and drops it. */
+const spoils = () => {
+  fixture.build({ "app.txt": "one\n", ...DONE });
+  const repo = fixture.in("build/repo");
+  const input = `100644 blob ${gitIn(repo, "rev-parse", "HEAD:app.txt")}\t.git\n`;
+  const tree = `${execFileSync("git", ["mktree"], { cwd: repo, input })}`.trim();
+  const bad = gitIn(repo, "commit-tree", tree, "-p", "HEAD", "-m", "work");
+  const good = gitIn(repo, "commit-tree", "HEAD^{tree}", "-p", bad, "-m", "work");
+  gitIn(repo, "update-ref", `refs/heads/${BRANCH}`, good);
+};
 
 test.each<[string, () => unknown, string]>([
   ["there is no new commit", () => {}, "There is no new commit"],
@@ -246,6 +262,32 @@ test.each<[string, () => unknown, string]>([
     ".github/workflows/ci.yml",
   ],
   ["history was rewritten", amends, "history was rewritten"],
+  ["the branch was renamed", renames, `there is no branch ${BRANCH}`],
+  [
+    "the commits are on another branch",
+    () => {
+      gitIn(fixture.in("build/repo"), "checkout", "--quiet", "-b", "feat/x");
+      fixture.build({ "app.txt": "one\n", ...DONE });
+    },
+    `feat/x is checked out, and not ${BRANCH}`,
+  ],
+  [
+    "another branch is checked out in the end",
+    () => {
+      fixture.build({ "app.txt": "one\n", ...DONE });
+      gitIn(fixture.in("build/repo"), "checkout", "--quiet", "-b", "feat/x");
+    },
+    `feat/x is checked out, and not ${BRANCH}`,
+  ],
+  [
+    "no branch is checked out in the end",
+    () => {
+      fixture.build({ "app.txt": "one\n", ...DONE });
+      gitIn(fixture.in("build/repo"), "checkout", "--quiet", "--detach");
+    },
+    `No branch is checked out, and not ${BRANCH}`,
+  ],
+  ["git would refuse a commit", spoils, "contains '.git'"],
 ])("when %s, the work goes back once, and then the run is stuck", async (_, work, reason) => {
   await start([does(work, built), finished(built)]);
   await reaches("build stuck");
@@ -270,6 +312,22 @@ test("work that is right the second time goes on", async () => {
   // The commits that were taken out before it went back are among those that it may not rewrite.
   const before = gitIn(fixture.in("build/repo"), "rev-parse", `origin/${BRANCH}`);
   expect(before).toBe(gitIn(fixture.project.checkout, "rev-parse", `${BRANCH}~1`));
+});
+
+test("a builder that renamed the branch can put it right, also after Retry", async () => {
+  const back = () => gitIn(fixture.in("build/repo"), "branch", "--move", BRANCH);
+  await start([does(renames, built), finished(built), does(back, built), approves()]);
+  await reaches("build stuck");
+  engine.resume(1, "retry");
+  await reaches("publish running");
+  expect(roles()).toEqual(["builder", "builder", "builder", "reviewer"]);
+  expect(gitIn(fixture.project.checkout, "show", `${BRANCH}:app.txt`)).toBe("one");
+});
+
+test("work that comes back names the branch that Dawnshift takes", async () => {
+  await start([finished(built), finished(built)]);
+  await reaches("build stuck");
+  expect(asked(1).message).toContain(BRANCH);
 });
 
 test("a merge of the default branch alone is no work", async () => {
@@ -428,6 +486,23 @@ test("a feature tagged security needs both reviewers, one after the other", asyn
   expect(brief(3)).toContain("1. anyone can read it");
   expect(brief(2)).toContain("review the security of one feature");
   expect(contained).toContain("check security_reviewer review-2");
+});
+
+test.each([
+  ["a list on the lines below", "\n  - ui\n  - security"],
+  ["a list that is not set in", "\n- security"],
+  ["a list with the line ends of Windows", "\r\n  - ui\r\n  - security\r"],
+  ["a list over two lines", "[ui,\n  security]"],
+])("the tag security counts in %s", async (_, tags) => {
+  await start([builds(), approves(), approves()], { "review-dimensions": tags });
+  await reaches("publish running");
+  expect(roles()).toEqual(["builder", "reviewer", "security_reviewer"]);
+});
+
+test("the word security in another key is no tag", async () => {
+  await start([builds(), approves()], { "review-dimensions": "\n  - ui", harm: "security" });
+  await reaches("publish running");
+  expect(roles()).toEqual(["builder", "reviewer"]);
 });
 
 test("what both reviewers find goes to one fixer, and both approve the same commit in the end", async () => {

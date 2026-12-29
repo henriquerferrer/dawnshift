@@ -29,12 +29,14 @@ if [ -d .git ]; then find .git -name '*.lock' -type f -exec rm -f {} +; fi
 git init --quiet --template= --initial-branch="$1"
 git fetch --quiet --no-tags ../../in/run.bundle '+refs/heads/*:refs/remotes/origin/*'
 sent="refs/remotes/origin/$1"
-if ! git rev-parse --quiet --verify HEAD >/dev/null && ! git show-ref --quiet --verify "refs/heads/$1"; then
-  git checkout --quiet --force --no-track -B "$1" "$sent"
+if ! git show-ref --quiet --verify "refs/heads/$1"; then
+  # Once there is a commit, the agent has renamed or removed its branch, and takeOut says so.
+  if ! git rev-parse --quiet --verify HEAD >/dev/null; then
+    git checkout --quiet --force --no-track -B "$1" "$sent"
+  fi
 # With other commits than those sent, takeOut says that history was rewritten.
-elif ! git show-ref --quiet --verify "refs/heads/$1" ||
-  { ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
-    git merge-base --is-ancestor "refs/heads/$1" "$sent"; }; then
+elif ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
+  git merge-base --is-ancestor "refs/heads/$1" "$sent"; then
   git checkout --quiet "$1"
   git merge --quiet --ff-only "$sent"
 fi`;
@@ -48,12 +50,22 @@ set -e
 export GIT_NO_REPLACE_OBJECTS=1
 rm -rf ../out/run.bundle ../out/run.bundle.lock
 cd repo
+found=0
+git show-ref --quiet --verify "refs/heads/$1" || found=$?
+if [ "$found" = 1 ]; then echo missing; exit; fi
 exec git bundle create --quiet ../../out/run.bundle "refs/heads/$1"`;
 
 const STATUS = `
 export GIT_NO_REPLACE_OBJECTS=1
 cd repo &&
 exec git status --porcelain --untracked-files=all --ignore-submodules=none`;
+
+const CHECKED_OUT = `
+cd repo || exit
+found=0
+git symbolic-ref --quiet HEAD || found=$?
+# That is git's way to say that HEAD is only a commit.
+[ "$found" = 1 ] || exit "$found"`;
 
 /** What the agent's side handed over cannot be taken. Its message says why. */
 export class Refused extends Error {}
@@ -124,7 +136,9 @@ export async function takeOut(dir: string, run: Run, inside: Inside): Promise<st
   const project = projectOf(dir, run);
   const branch = branchOf(run);
   createWorkspace(dir, run);
-  await runInside(inside, run, "build", BUNDLE);
+  if ((await runInside(inside, run, "build", BUNDLE)).trim() === "missing") {
+    throw new Refused(`git in the workspace: there is no branch ${branch}`);
+  }
   return inTurn(async () => {
     // Looked at again, now that the agent's side had its turn.
     const out = join(createWorkspace(dir, run), "out/run.bundle");
@@ -149,6 +163,11 @@ export async function takeOut(dir: string, run: Run, inside: Inside): Promise<st
  */
 export async function uncommitted(run: Run, inside: Inside): Promise<string[]> {
   return (await runInside(inside, run, "build", STATUS)).split("\n").filter(Boolean);
+}
+
+/** The branch that is checked out in `build`, or an empty text when that is only a commit. */
+export async function checkedOut(run: Run, inside: Inside): Promise<string> {
+  return (await runInside(inside, run, "build", CHECKED_OUT)).trim().replace(/^refs\/heads\//, "");
 }
 
 /** Copies a file that an agent may have replaced by anything, and may still be changing. */
@@ -209,7 +228,11 @@ async function fetchBundle(
   mkdirSync(folder);
   const apart = { ...project, checkout: folder };
   await git(apart, "init", "--quiet", "--bare", "--template=");
-  await fetch(apart, bundle, ref);
+  await fetch(apart, bundle, ref).catch((error: Error) => {
+    // An object that git does not accept. Anything else can be the fault of this computer.
+    if (/fatal: fsck error/.test(error.message)) throw refused(error.message);
+    throw error;
+  });
   const contains = ["merge-base", "--is-ancestor", before, commit];
   // It fails as well when the old commit is not there at all.
   if ((await runIn(apart, "git", contains)).status !== 0) {

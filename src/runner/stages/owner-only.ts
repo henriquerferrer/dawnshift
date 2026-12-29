@@ -32,7 +32,10 @@ type Change = { path: string; before: string | null; after: string | null };
 export type Diff = {
   /** A moved file is one that went and one that came. */
   changes: readonly Change[];
-  /** Where the links lead that have one of the names, or are in such a folder. */
+  /**
+   * Where the links lead that have one of the names, or are in such a folder: there, and on the
+   * default branch as it is now.
+   */
   behindLinks: readonly string[];
   /** The folder of the item files, such as `roadmap/`. */
   backlog: string;
@@ -70,7 +73,9 @@ export async function readDiff(
   from: string,
   to: string,
 ): Promise<Diff> {
-  const all = await git(project, "diff-tree", "-r", "-z", "--no-renames", from, to);
+  // The project's own settings could hide a submodule that moved to another commit.
+  const how = ["-r", "-z", "--no-renames", "--ignore-submodules=none"];
+  const all = await git(project, "diff-tree", ...how, from, to);
   const fields = all.split("\0");
   const changes: Change[] = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -81,7 +86,11 @@ export async function readDiff(
   const path = `${backlog}${featureId}.md`;
   const { before, after } = changes.find((change) => change.path === path) ?? {};
   const onlyStatus = Boolean(before && after) && (await isStatusOnly(project, path, from, to));
-  const behindLinks = await linked(project, from);
+  // The owner may have made a link since, to a file that the run had changed by then.
+  const behindLinks = [
+    ...(await linked(project, from)),
+    ...(await linked(project, `refs/remotes/origin/${project.defaultBranch}`)),
+  ];
   return { changes, behindLinks, backlog, own: { path, onlyStatus } };
 }
 

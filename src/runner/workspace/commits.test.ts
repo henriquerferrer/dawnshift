@@ -15,7 +15,15 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gitIn, put } from "../projects/fixture.ts";
-import { type Inside, SIZE_LIMIT, sendIn, takeOut, uncommitted } from "./commits.ts";
+import {
+  checkedOut,
+  type Inside,
+  Refused,
+  SIZE_LIMIT,
+  sendIn,
+  takeOut,
+  uncommitted,
+} from "./commits.ts";
 import { aRun, merged, stopped, WorkFixture } from "./fixture.ts";
 import { createReview, createWorkspace, keptBundle, removeWorkspace } from "./folders.ts";
 
@@ -289,6 +297,36 @@ test("a commit that git itself would refuse to send is refused", async () => {
   const before = tip();
   await expect(take()).rejects.toThrow(".git");
   expect(tip()).toBe(before);
+  // So that the agent is told.
+  await expect(take()).rejects.toBeInstanceOf(Refused);
+});
+
+test("a branch that the builder renamed is refused, and is left to the builder to put right", async () => {
+  await send();
+  const commit = fixture.build({ "a.txt": "one\n" });
+  gitIn(repo, "branch", "--move", "feat/x");
+  put(repo, { "new.txt": "not committed\n" });
+  const refusal = await take().catch((error) => error);
+  expect(refusal).toBeInstanceOf(Refused);
+  expect(refusal.message).toContain(`there is no branch ${BRANCH}`);
+
+  await send();
+  expect(gitIn(repo, "symbolic-ref", "HEAD")).toBe("refs/heads/feat/x");
+  expect(gitIn(repo, "rev-parse", "HEAD")).toBe(commit);
+  expect(gitIn(repo, "status", "--short")).toBe("?? new.txt");
+  gitIn(repo, "branch", "--move", BRANCH);
+  expect(await take()).toBe(commit);
+});
+
+test("the branch that is checked out is told, or that there is none", async () => {
+  await send();
+  const now = () => checkedOut(aRun(), fixture.inside);
+  expect(await now()).toBe(BRANCH);
+  gitIn(repo, "checkout", "--quiet", "-b", "feat/x");
+  expect(await now()).toBe("feat/x");
+  gitIn(repo, "checkout", "--quiet", "--detach");
+  expect(await now()).toBe("");
+  await expect(checkedOut(aRun(), () => spawn("false"))).rejects.toThrow("git in the workspace");
 });
 
 test("a branch that lost the commits taken out before is refused: history was rewritten", async () => {

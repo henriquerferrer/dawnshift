@@ -119,6 +119,31 @@ test("a link in the place of such a file or folder is refused", async () => {
   expect(await refused()).toEqual([".claude", "packages/one/.mcp.json"]);
 });
 
+test("a submodule in the place of such a folder is refused, though the project's settings hide it", async () => {
+  const { origin } = fixture;
+  const submodule = (repo: string, commit: string) =>
+    gitIn(repo, "update-index", "--add", "--cacheinfo", `160000,${commit},.claude`);
+  const [first = "", second = ""] = gitIn(origin, "rev-list", "--max-count=2", "main").split("\n");
+  const settings = "\tpath = .claude\n\turl = ./claude\n\tignore = all\n";
+  put(origin, ".gitmodules", `[submodule ".claude"]\n${settings}`);
+  submodule(origin, first);
+  commit(origin);
+  gitIn(clone, "pull", "--quiet", "origin", "main");
+  submodule(clone, second);
+  gitIn(clone, "commit", "--quiet", "--allow-empty", "--message", "work");
+  expect(await refused()).toEqual([".claude"]);
+});
+
+test("what such a file leads to since the owner made it a link is refused as well", async () => {
+  const { origin } = fixture;
+  put(clone, "docs/rules.md", "No rules.\n");
+  commit(clone);
+  expect(await refused(), "before").toEqual([]);
+  link(origin, "packages/one/CLAUDE.md", "../../docs/rules.md");
+  commit(origin);
+  expect(await refused(), "after").toEqual(["docs/rules.md"]);
+});
+
 test("what such a file leads to through links is refused as well", async () => {
   const { origin } = fixture;
   link(origin, ".claude", "conf/tools");

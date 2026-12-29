@@ -65,8 +65,14 @@ export const reviewStage =
   };
 
 function rolesFor({ feature_body }: Run): (keyof typeof LOOKS)[] {
-  const tags = header(feature_body).get("review-dimensions") ?? "";
-  const isTagged = tags.split(/[^\w-]+/).some((tag) => tag.toLowerCase() === "security");
+  const tags = header(feature_body).get("review-dimensions");
+  if (tags === undefined) return ["reviewer"];
+  // A list may go on below its key, up to the next one. Sweap's own readers do not see that.
+  const [, below = ""] =
+    /^review-dimensions:[^\n]*((?:\n(?![\w-]+:|---)[^\n]*)*)/m.exec(feature_body) ?? [];
+  const isTagged = `${tags}${below}`
+    .split(/[^\w-]+/)
+    .some((tag) => tag.toLowerCase() === "security");
   return isTagged ? ["reviewer", "security_reviewer"] : ["reviewer"];
 }
 
