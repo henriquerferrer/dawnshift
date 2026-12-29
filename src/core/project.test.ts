@@ -94,3 +94,27 @@ test("the overview has the project's runs, newest first, and the open run of any
   expect(runs[0]).not.toHaveProperty("feature_body");
   expect(openRun).toEqual({ id: 3, feature_id: "F9.9", feature_title: "Title" });
 });
+
+test("a feature that merged after the list was read is not ready", () => {
+  const add = (project: string, id: string, status: string, endedAt: number) =>
+    write(db, () =>
+      db
+        .prepare(
+          `INSERT INTO runs
+             (project_id, feature_id, feature_title, feature_body, stage, status, started_at, ended_at)
+           VALUES (?, ?, 'Title', '', 'merge', ?, 1, ?)`,
+        )
+        .run(project, id, status, endedAt),
+    );
+  const ready = () => readOverview(db, "example").list?.ready.map(({ id }) => id);
+  const features = ["F1.1", "F1.2", "F1.3", "F1.4"].map((id) => feature(id, "ready"));
+  saveFeatures(db, "example", { features, readAt: 1000 });
+  add("example", "F1.1", "merged", 1001);
+  add("example", "F1.2", "stopped", 1001);
+  add("other", "F1.3", "merged", 1001);
+  add("example", "F1.4", "merged", 1000);
+  expect(ready()).toEqual(["F1.2", "F1.3", "F1.4"]);
+  // A list from after the merge knows better.
+  saveFeatures(db, "example", { features, readAt: 1001 });
+  expect(ready()).toEqual(["F1.1", "F1.2", "F1.3", "F1.4"]);
+});

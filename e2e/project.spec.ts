@@ -11,7 +11,7 @@ import { Engine, type Stages } from "../src/runner/loop/engine.ts";
 import type { Outcome } from "../src/runner/loop/machine.ts";
 import { Fixture, item } from "../src/runner/projects/fixture.ts";
 import { type App, test as base } from "./app.ts";
-import { addProject, getStuck, NOT_READY, READY, runnerAnswers } from "./seed.ts";
+import { addProject, endRun, getStuck, NOT_READY, READY, runnerAnswers } from "./seed.ts";
 import { checkLayout } from "./surface-contract.ts";
 
 const test = base.extend<{ db: Db; repository: Fixture }>({
@@ -53,6 +53,22 @@ const focused = (page: Page) => page.locator(":focus");
 
 const count = (db: Db, table: "runs" | "commands") =>
   db.prepare<[], number>(`SELECT count(*) FROM ${table}`).pluck().get();
+
+/** By the clock of the page. */
+const now = (page: Page) => page.evaluate(() => Date.now());
+
+/** Returns once the page waits for the answer, for which it needs the reply to Start. */
+async function pressStart(page: Page, press = () => start(page).click()): Promise<void> {
+  const asks = page.waitForRequest(
+    (request) =>
+      request.method() === "GET" &&
+      /_serverFn.*payload=/.test(request.url()) &&
+      // Which is in the question for the project.
+      !request.url().includes("caduceus"),
+  );
+  await press();
+  await asks;
+}
 
 /** The project with one feature that is ready and one that is not, as the runner saves it. */
 function fill(app: App, db: Db): void {
@@ -208,7 +224,10 @@ test("what becomes of a run changes Runs and Start without a reload", async ({ a
   const engine = new Engine(
     db,
     Object.fromEntries(Stage.options.map((stage) => [stage, work])) as unknown as Stages,
-    async () => ({ id: "caduceus", features: [READY] }),
+    async () => {
+      saveFeatures(db, "caduceus", { features: [READY, NOT_READY] });
+      return { id: "caduceus", features: [READY] };
+    },
   );
   await open(app, page);
   const notReloaded = await watchReloads(page);
@@ -289,19 +308,29 @@ test("with the runner off, Start gives up after 15 seconds, and nothing starts l
   test.setTimeout(90_000);
   // The list is from before the runner went off.
   await app.startRunner(RUNNER);
+  await page.clock.install();
   await open(app, page);
   await expect(row(page, /^F1\.1/)).toBeVisible();
   await app.killRunner();
   await row(page, /^F1\.1/).click();
-  await start(page).press("Enter");
-  const pressed = Date.now();
+  const before = await now(page);
+  await pressStart(page, () => start(page).press("Enter"));
   await expect(starting(page)).toBeVisible();
   await expect(starting(page)).toBeFocused();
-  await page.waitForTimeout(12_000);
+  const after = await now(page);
+  let takesBack = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST") takesBack++;
+  });
+  // The page's clock stands still in between, however long this takes here.
+  await page.clock.pauseAt(before + 14_900);
   await expect(starting(page)).toBeVisible();
+  expect(takesBack).toBe(0);
+  await page.clock.runFor(after + 15_000 - (before + 14_900));
+  await expect.poll(() => takesBack).toBe(1);
+  await page.clock.resume();
   const says = group(page, "Ready").getByText("The runner is not answering");
-  await expect(says).toBeVisible({ timeout: 5000 });
-  expect(Date.now() - pressed).toBeLessThan(16_500);
+  await expect(says).toBeVisible();
   await expect(start(page)).toBeFocused();
   await checkLayout(page, "project");
 
@@ -317,16 +346,20 @@ test("with the runner off, Start gives up after 15 seconds, and nothing starts l
 test("a runner that claimed the command just before is waited for", async ({ app, db, page }) => {
   test.setTimeout(60_000);
   fill(app, db);
+  await page.clock.install();
   await open(app, page);
   await row(page, /^F2\.5/).click();
-  await start(page).click();
-  await page.waitForTimeout(13_000);
+  const before = await now(page);
+  await pressStart(page);
+  // The page's clock stands still until the command is claimed, however long that takes here.
+  await page.clock.pauseAt(before + 14_000);
   const command = claimCommand(db);
   expect(command).toMatchObject({
     kind: "start",
     payload: { projectId: "caduceus", featureId: "F2.5" },
   });
-  await expect(group(page, "Ready")).toContainText("longer than usual", { timeout: 5000 });
+  await page.clock.resume();
+  await expect(group(page, "Ready")).toContainText("longer than usual");
   await expect(starting(page)).toBeVisible();
   await expect(main(page)).not.toContainText("nothing was started");
   const id = getStuck(db, "a run");
@@ -367,6 +400,94 @@ test("a Start whose reply is lost says so and can be pressed again", async ({ ap
   await start(page).press("Enter");
   await expect(group(page, "Ready")).toContainText("No reply came");
   await expect(start(page)).toBeFocused();
+});
+
+/** Ways in which a press on Start brings the owner to no run. */
+const IN_VAIN: Record<string, (db: Db, page: Page) => Promise<void>> = {
+  "whose reply was lost": async (_, page) => {
+    await page.route(FUNCTIONS, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await route.fetch();
+      await route.abort();
+    });
+    await start(page).click();
+    await expect(group(page, "Ready")).toContainText("No reply came");
+  },
+  "that the runner did not answer": async (_, page) => {
+    await pressStart(page);
+    await page.clock.fastForward("00:15");
+    await expect(group(page, "Ready")).toContainText("nothing was started");
+  },
+  "that the runner refused": async (db, page) => {
+    await start(page).click();
+    await expect.poll(() => count(db, "commands")).toBe(1);
+    const reason = "run 1 is still open: F2.5";
+    answerCommand(db, claimCommand(db)?.id as number, { ok: false, reason });
+    await expect(group(page, "Ready")).toContainText(reason);
+  },
+};
+
+for (const [name, press] of Object.entries(IN_VAIN)) {
+  test(`after a Start ${name}, a feature that merges leaves Ready`, async ({ app, db, page }) => {
+    fill(app, db);
+    await page.clock.install();
+    await open(app, page);
+    await row(page, /^F2\.5/).click();
+    await press(db, page);
+
+    const id = getStuck(db, "a run", "F2.5");
+    await expect(group(page, "Ready").getByRole("link", { name: `Open run ${id}` })).toBeVisible();
+    endRun(db, id, "merged");
+    const renewal = { ...NOT_READY, group: "ready", reason: null } as const;
+    saveFeatures(db, "caduceus", { features: [{ ...READY, group: "done" }, renewal] });
+    await expect(row(page, /^F2\.6/)).toBeVisible();
+    await expect(group(page, "Runs")).toContainText("Merged");
+    await expect(row(page, /^F2\.5/)).toHaveCount(0);
+    await expect(main(page)).not.toContainText("No reply came");
+  });
+}
+
+test("what is said of a lost reply does not come back after a run", async ({ app, db, page }) => {
+  fill(app, db);
+  await page.clock.install();
+  await open(app, page);
+  await row(page, /^F2\.5/).click();
+  await IN_VAIN["whose reply was lost"]?.(db, page);
+  const id = getStuck(db, "a run", "F2.5");
+  await expect(group(page, "Ready").getByRole("link", { name: `Open run ${id}` })).toBeVisible();
+  endRun(db, id, "stopped");
+  await expect(start(page)).toBeVisible();
+  await expect(main(page)).not.toContainText("No reply came");
+});
+
+/** Presses Start, and holds back the request that takes the command back 15 seconds later. */
+async function startOnSilentConnection(app: App, db: Db, page: Page): Promise<void> {
+  fill(app, db);
+  await page.clock.install();
+  await open(app, page);
+  await row(page, /^F2\.5/).click();
+  await pressStart(page);
+  let held = 0;
+  await page.route(FUNCTIONS, (route) => {
+    if (route.request().method() !== "POST" || held > 0) return route.fallback();
+    held++;
+  });
+  await page.clock.fastForward("00:15");
+  await expect.poll(() => held).toBe(1);
+}
+
+test("an answer is heard while a withdrawal hangs", async ({ app, db, page }) => {
+  await startOnSilentConnection(app, db, page);
+  const command = claimCommand(db);
+  const id = getStuck(db, "a run", "F2.5");
+  answerCommand(db, command?.id as number, { ok: true, result: { id } });
+  await expect(page).toHaveURL(`${app.url}/runs/${id}`);
+});
+
+test("a withdrawal that hangs is given up and asked again", async ({ app, db, page }) => {
+  await startOnSilentConnection(app, db, page);
+  await page.clock.fastForward("00:15");
+  await expect(group(page, "Ready")).toContainText("nothing was started");
 });
 
 test("leaving the page while a run starts does not bring the owner to it", async ({

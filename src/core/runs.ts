@@ -77,6 +77,16 @@ export function readRuns(db: Db, projectId: string): RunSummary[] {
     .all(projectId);
 }
 
+/** The features of a project that a run has merged after `time`. */
+export function mergedAfter(db: Db, projectId: string, time: number): string[] {
+  return db
+    .prepare<[string, number], string>(
+      "SELECT feature_id FROM runs WHERE project_id = ? AND status = 'merged' AND ended_at > ?",
+    )
+    .pluck()
+    .all(projectId, time);
+}
+
 /** The run that has not ended, if there is one. The database allows one at a time. */
 export function openRun(db: Db): Run | undefined {
   return db.prepare<[], Run>("SELECT * FROM runs WHERE ended_at IS NULL").get();

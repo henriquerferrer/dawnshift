@@ -66,34 +66,34 @@ async function follow(
     saving.then((late) => settle({ data: late })).catch(() => {});
     return "no_reply";
   }
-  let answer = await answerWithin(client, id, PATIENCE - (Date.now() - pressed));
+  let answer = await answerOr(client, id, pause(PATIENCE - (Date.now() - pressed)));
   while (!answer) {
-    try {
-      const end = await settle({ data: id });
-      if (end) return end;
-      onSlow();
-    } catch {
-      // Whether it was taken back is not known, so it is asked again.
-    }
+    // On a silent connection the request may hang, so the answer is still listened for. When the
+    // request fails or is given up, it is not known what it did, so it is asked again.
+    const tooLong = new AbortController();
+    void pause(PATIENCE).then(() => tooLong.abort());
+    const settling = settle({ data: id, signal: tooLong.signal }).catch(() => undefined);
+    const end = await answerOr(client, id, settling);
+    if (end) return end;
+    if (end === null) onSlow();
     if (!isHere()) return undefined;
-    answer = await answerWithin(client, id, ASK_AGAIN);
+    answer = await answerOr(client, id, pause(ASK_AGAIN));
   }
   return answer;
 }
 
 const pause = (ms: number) => new Promise<undefined>((done) => setTimeout(done, ms, undefined));
 
-/** The runner's signal has the query read again, as it does for what a screen shows. */
-function answerWithin(client: QueryClient, id: number, ms: number): Promise<Answer | undefined> {
-  return new Promise((resolve) => {
-    const end = (answer?: Answer) => {
-      clearTimeout(timer);
-      unsubscribe();
-      resolve(answer);
-    };
-    const timer = setTimeout(() => end(), ms);
-    const unsubscribe = new QueryObserver(client, answerQuery(id)).subscribe(({ data }) => {
-      if (data) end(data);
+/**
+ * The command's answer, or what `other` gives if that comes first. The runner's signal has the query
+ * read again, as it does for what a screen shows.
+ */
+function answerOr<T>(client: QueryClient, id: number, other: Promise<T>): Promise<Answer | T> {
+  let unsubscribe = () => {};
+  const answer = new Promise<Answer>((resolve) => {
+    unsubscribe = new QueryObserver(client, answerQuery(id)).subscribe(({ data }) => {
+      if (data) resolve(data);
     });
   });
+  return Promise.race([answer, other]).finally(unsubscribe);
 }

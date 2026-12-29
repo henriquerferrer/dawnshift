@@ -47,8 +47,8 @@ export function Project({ id }: { id: string }) {
 type ReadyFeature = NonNullable<Overview["list"]>["ready"][number];
 /** What came of a command that was not carried out. */
 type Failure = Exclude<End, { ok: true }>;
-/** A feature, and its place among the ready ones. */
-type Placed = { feature: ReadyFeature; place: number };
+/** A press on Start: the feature, its place among the ready ones, and the runs there were then. */
+type Try = { feature: ReadyFeature; place: number; runsBefore: RunSummary[] };
 
 type ListsProps = {
   id: string;
@@ -63,19 +63,26 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
   const navigate = useNavigate();
   const { progress, send } = useCommand();
   const [open, setOpen] = useState<string>();
-  /** The feature that was last started from here, until its row is closed or it runs. */
-  const [tried, setTried] = useState<Placed & { end?: Failure }>();
+  /** The last press on Start, until a row is opened or closed. */
+  const [tried, setTried] = useState<Try & { end?: Failure }>();
 
   const top = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLDivElement>(null);
   const focus = useKeptFocus(top, () => action.current?.querySelector<HTMLElement>("a, button"));
 
   const ready = [...(list?.ready ?? [])];
-  // Trying to start a feature can find that it is not ready any more. Its row stays, to say so.
+  // The runner can refuse a feature because it is not ready any more. Its row stays, to say so, but
+  // not when the feature has merged since.
   const held =
-    tried && tried.feature.id === open && !ready.some((feature) => feature.id === open)
+    tried &&
+    typeof tried.end !== "string" &&
+    tried.feature.id === open &&
+    !ready.some((feature) => feature.id === open) &&
+    !hasMerged(tried, runs)
       ? tried
       : undefined;
+  // Once there was another run, "nothing was started" would seem to be about that one.
+  const outdated = typeof tried?.end === "string" && (openRun !== null || hasNewRun(tried, runs));
   if (held) ready.splice(held.place, 0, held.feature);
   const notReady = list?.notReady.filter((feature) => feature.id !== held?.feature.id) ?? [];
 
@@ -84,11 +91,11 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
     if (progress === "idle") setTried(undefined);
   }
 
-  function start(placed: Placed) {
+  function start(press: Try) {
     // Kept with the first press, which is the one that counts.
-    if (progress === "idle") setTried(placed);
+    if (progress === "idle") setTried(press);
     void send(
-      () => startRun({ data: { projectId: id, featureId: placed.feature.id } }),
+      () => startRun({ data: { projectId: id, featureId: press.feature.id } }),
       async (end) => {
         if (typeof end === "object" && end.ok) {
           await navigate(
@@ -96,8 +103,8 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
           );
           return;
         }
-        setTried({ ...placed, end });
-        setOpen(placed.feature.id);
+        setTried({ ...press, end });
+        setOpen(press.feature.id);
       },
     );
   }
@@ -127,8 +134,8 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
                         openRun={openRun}
                         progress={progress}
                         isTried={isTried}
-                        end={isTried ? tried?.end : undefined}
-                        onStart={() => start({ feature, place })}
+                        end={isTried && !outdated ? tried?.end : undefined}
+                        onStart={() => start({ feature, place, runsBefore: runs })}
                       />
                       <FeatureText text={feature.text} />
                     </div>
@@ -165,6 +172,20 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
   );
 }
 
+function hasNewRun({ runsBefore }: Try, runs: RunSummary[]): boolean {
+  return runs.some(({ id }) => !runsBefore.some((before) => before.id === id));
+}
+
+/** Whether the feature has merged since the press. */
+function hasMerged({ feature, runsBefore }: Try, runs: RunSummary[]): boolean {
+  return runs.some(
+    ({ id, feature_id, status }) =>
+      feature_id === feature.id &&
+      status === "merged" &&
+      !runsBefore.some((before) => before.id === id && before.status === "merged"),
+  );
+}
+
 function Group({ name, children }: { name: string; children: ReactNode }) {
   const heading = useId();
   return (
@@ -191,7 +212,7 @@ type StartProps = {
   progress: Progress;
   /** Whether it is this feature that was last started. */
   isTried: boolean;
-  /** What came of that, unless it is still under way. */
+  /** What came of that, unless it is still under way or not worth saying any more. */
   end: Failure | undefined;
   onStart: () => void;
 };
@@ -200,11 +221,9 @@ type StartProps = {
 function Start({ action, openRun, progress, isTried, end, onStart }: StartProps) {
   const starting = isTried && progress !== "idle";
   const slow = starting && progress === "slow";
-  // With a run open now, "nothing was started" would seem to be about that one.
-  const outdated = openRun !== null && typeof end === "string";
   const words = slow
     ? "The runner is at work on it. This takes longer than usual."
-    : !starting && end && !outdated && whyNotStarted(end);
+    : !starting && end && whyNotStarted(end);
   return (
     <div ref={action} className="flex flex-col">
       {/* A run that this press started is not one to wait for: the page goes to it. */}

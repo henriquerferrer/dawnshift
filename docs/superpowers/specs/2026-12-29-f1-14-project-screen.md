@@ -7,10 +7,11 @@ The item file `roadmap/F1.14.md` is the spec; this note adds what it leaves open
 | What happens | What the page does |
 |---|---|
 | the runner starts the run | goes to the run |
-| the runner refuses | the reason under the button; the row stays, also when the feature is no longer ready |
+| the runner refuses | the reason under the button; the row stays, also when the feature is no longer ready, unless a run has merged it since |
 | 15 seconds without an answer, and the command is taken back | says that the runner is not answering and that nothing was started |
 | the same, but the runner has the command | says that it takes longer than usual, and goes on waiting |
-| the reply to taking it back is lost | asks again, every two seconds |
+| the reply to taking it back is lost | asks again after two seconds |
+| that reply does not come at all | goes on listening for the answer, and asks again after 15 seconds |
 | the reply to Start itself is lost | says that it is not known whether the run starts |
 | the owner goes to another screen first | does not bring them to the run |
 
@@ -24,7 +25,8 @@ Check again goes the same way, with the command `refresh`.
 - **`/projects` leads on to the project**, as `/runs` will lead to a run. The navigation does not have to
   know the id, and a failure on the way has the usual failed screen with Retry.
 - **One reading holds the lists, the runs and the open run**, taken in one transaction, so that a merged
-  run does not stand beside its feature under Ready.
+  run does not stand beside its feature under Ready. The runner saves the merge before it reads the
+  features again, so the reading leaves out of Ready what merged after the read of the list began.
 - **`settleCommand` instead of `withdrawCommand` for the page.** It can be asked twice, which a lost reply
   makes necessary, and says in one answer whether the command was taken back, answered or is being worked on.
 - **The page counts the age of the list from the server's clock** and adds the time since the reading.
@@ -59,12 +61,12 @@ In `e2e/project.spec.ts`, unless another file is named.
 | Criterion | Test |
 |---|---|
 | Start lands on the run, Back returns | "Start lands on the run, and Back returns to Project" |
-| a refresh that changes the lists | "a refresh that changes the lists shows without a reload" |
+| a refresh that changes the lists | "a refresh that changes the lists shows without a reload", and "after a Start …, a feature that merges leaves Ready" |
 | a refresh that fails, and works again | "a refresh that fails shows the age of the list, until one works again" |
 | what becomes of a run | "what becomes of a run changes Runs and Start without a reload" |
 | Start twice | "pressing Start twice quickly creates one run" |
 | a run is open | "with a run open there is no Start, and the link opens that run" |
-| the runner is off, or claimed the command just before | "with the runner off, Start gives up after 15 seconds, and nothing starts later", "a runner that claimed the command just before is waited for" |
+| the runner is off, or claimed the command just before | "with the runner off, Start gives up after 15 seconds, and nothing starts later", "a runner that claimed the command just before is waited for", "an answer is heard while a withdrawal hangs" |
 | a refused start | "a refused start shows the reason beside the button, and the row stays open" |
 | nothing ready, a failed list | "nothing ready, no list, no project and a wrong address each say so" |
 | ready, loading, empty and failed | `e2e/surface-contract.spec.ts`, "/projects/$id" and "/projects" |

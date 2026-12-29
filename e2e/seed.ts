@@ -90,18 +90,35 @@ export function ask(db: Db, question: Question = INVITES): number {
 }
 
 /** A run that is stuck. Returns its id. */
-export function getStuck(db: Db, reason: string): number {
-  return write(db, () => addRun(db, "stuck", reason));
+export function getStuck(db: Db, reason: string, featureId = "F2.4"): number {
+  return write(db, () => addRun(db, "stuck", reason, featureId));
 }
 
-function addRun(db: Db, status: "waiting_answer" | "stuck", reason: string | null = null): number {
+/** Ends a run. */
+export function endRun(db: Db, id: number, status: "merged" | "stopped"): void {
+  write(db, () => {
+    db.prepare("UPDATE runs SET status = ?, reason = NULL, ended_at = ? WHERE id = ?").run(
+      status,
+      Date.now(),
+      id,
+    );
+    signal(db, "run", id);
+  });
+}
+
+function addRun(
+  db: Db,
+  status: "waiting_answer" | "stuck",
+  reason: string | null = null,
+  featureId = "F2.4",
+): number {
   const { lastInsertRowid } = db
     .prepare(
       `INSERT INTO runs
          (project_id, feature_id, feature_title, feature_body, stage, status, reason, started_at)
-       VALUES ('caduceus', 'F2.4', 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
+       VALUES ('caduceus', ?, 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
     )
-    .run(status, reason, Date.now());
+    .run(featureId, status, reason, Date.now());
   signal(db, "run", Number(lastInsertRowid));
   return Number(lastInsertRowid);
 }

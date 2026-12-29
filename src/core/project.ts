@@ -4,7 +4,7 @@ import { z } from "zod";
 import { clock } from "./clock.ts";
 import type { Db } from "./db/open.ts";
 import { readFeatures } from "./features.ts";
-import { openRun, type RunSummary, readRuns } from "./runs.ts";
+import { mergedAfter, openRun, type RunSummary, readRuns } from "./runs.ts";
 
 /** What the app needs of a project. The runner reads the rest of the entry. */
 export const ProjectName = z.object({
@@ -56,15 +56,17 @@ export type Overview = {
 };
 
 export function readOverview(db: Db, projectId: string): Overview {
-  // One transaction, so that a feature that has merged is not still ready beside its run.
+  // One transaction, so that the lists and the runs are from the same moment.
   return db.transaction(() => {
     const { features = null, readAt = null, reason = null } = readFeatures(db, projectId) ?? {};
     const open = openRun(db);
+    // The runner reads the features again after a merge. Until then the list has it as ready still.
+    const merged = readAt === null ? [] : mergedAfter(db, projectId, readAt);
     return {
       now: clock.now(),
       list: features && {
         ready: features
-          .filter(({ group }) => group === "ready")
+          .filter(({ id, group }) => group === "ready" && !merged.includes(id))
           .map(({ id, title, body }) => ({ id, title, text: withoutHeader(body) })),
         notReady: features
           .filter(({ group }) => group === "not_ready")
