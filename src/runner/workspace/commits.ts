@@ -19,27 +19,48 @@ export type Inside = (run: Run, command: Command) => ChildProcess;
 /** The largest bundle that is taken out, in bytes. It holds the project's whole history. */
 export const SIZE_LIMIT = 512 * 1024 * 1024;
 
-/** Brings the builder's `repo` up to date, and leaves alone what is not committed there. */
+/**
+ * Brings what was sent to the builder's `repo`, and its branch up to date when that loses nothing.
+ * An agent may have left the branch in any state. When the state is in the way, the branch and the
+ * files stay as they are, the agent starts there, and `takeOut` says what is wrong with the branch.
+ */
 const UPDATE = `
 set -e
 export GIT_NO_REPLACE_OBJECTS=1
+# Whether nothing is left to commit, and no merge or rebase waits to be finished.
+settled() {
+  for left in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    if [ -e ".git/$left" ]; then return 1; fi
+  done
+  left=$(git status --porcelain --untracked-files=all --ignore-submodules=none) && [ -z "$left" ]
+}
 cd repo
+# The note that an agent may have worked here. It is not in .git, which an agent can make anew.
+begun=../begun
+if [ -z "$(ls -A)" ]; then rm -rf "$begun"; fi
 # Left by a git that was killed. No branch can have a name that ends this way.
 if [ -d .git ]; then find .git -name '*.lock' -type f -exec rm -f {} +; fi
 git init --quiet --template= --initial-branch="$1"
-git fetch --quiet --no-tags ../../in/run.bundle '+refs/heads/*:refs/remotes/origin/*'
+# Old names under origin/ go first, because they can be in the way of those that were sent.
+git fetch --quiet --no-tags --no-recurse-submodules --prune ../../in/run.bundle \
+  '+refs/heads/*:refs/remotes/origin/*'
 sent="refs/remotes/origin/$1"
 if ! git show-ref --quiet --verify "refs/heads/$1"; then
-  # Once there is a commit, the agent has renamed or removed its branch, and takeOut says so.
-  if ! git rev-parse --quiet --verify HEAD >/dev/null; then
+  # Without the note, this is a first checkout, or one that was cut short. With it, the agent has
+  # renamed or removed its branch.
+  if [ ! -e "$begun" ] && ! git rev-parse --quiet --verify HEAD >/dev/null; then
     git checkout --quiet --force --no-track -B "$1" "$sent"
   fi
-# With other commits than those sent, takeOut says that history was rewritten.
+# A branch with other commits than those sent stays too: takeOut says that history was rewritten.
 elif ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
-  git merge-base --is-ancestor "refs/heads/$1" "$sent"; then
-  git checkout --quiet "$1"
-  git merge --quiet --ff-only "$sent"
-fi`;
+  git merge-base --is-ancestor "refs/heads/$1" "$sent" && settled; then
+  # Only a step forward here. Git still refuses it when it would lose a change that it was told to
+  # overlook, or when the branch is checked out in another folder too. The hooks of the project
+  # do not run, because they can fail or take long.
+  git -c core.hooksPath=/dev/null checkout --quiet --no-track -B "$1" "$sent" ||
+    echo "left as it is"
+fi
+if [ ! -e "$begun" ]; then : >"$begun"; fi`;
 
 const CLONE = `
 export GIT_NO_REPLACE_OBJECTS=1

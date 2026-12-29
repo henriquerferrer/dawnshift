@@ -324,6 +324,131 @@ test("a builder that renamed the branch can put it right, also after Retry", asy
   expect(gitIn(fixture.project.checkout, "show", `${BRANCH}:app.txt`)).toBe("one");
 });
 
+const repo = () => fixture.in("build/repo");
+/** Ways to undo the commit that was sent in and to go on without a new one. */
+const takesBack: [string, () => unknown, string][] = [
+  [
+    "staged",
+    () => {
+      gitIn(repo(), "reset", "--quiet", "--soft", "HEAD~1");
+      put(repo(), { "README.md": "again\n" });
+      gitIn(repo(), "add", "--all");
+    },
+    "M  README.md",
+  ],
+  [
+    "unstaged",
+    () => {
+      gitIn(repo(), "reset", "--quiet", "HEAD~1");
+      put(repo(), { "README.md": "again\n" });
+    },
+    " M README.md",
+  ],
+  [
+    "in new files",
+    () => {
+      gitIn(repo(), "reset", "--quiet", "--hard", "HEAD~1");
+      put(repo(), { "app.txt": "again\n" });
+    },
+    "?? app.txt",
+  ],
+];
+/** What is in the clone, by its branch and by its files. */
+const inClone = () => [
+  gitIn(repo(), "for-each-ref", "refs/heads"),
+  gitIn(repo(), "status", "--porcelain", "--untracked-files=all"),
+  ...["README.md", "app.txt"].map((name) => {
+    const path = join(repo(), name);
+    return existsSync(path) ? readFileSync(path, "utf8") : null;
+  }),
+];
+/** A fixer that notes what it finds in its clone, and then goes on. */
+const notes =
+  (seen: unknown[], then: Script): Script =>
+  async (request) => {
+    seen.push(inClone());
+    return typeof then === "function" ? then(request) : then;
+  };
+const startsOver = () => gitIn(repo(), "reset", "--quiet", "--hard", `origin/${BRANCH}`);
+const commitsAgain = () => {
+  startsOver();
+  fixture.build({ "app.txt": "again\n" });
+};
+
+test.each(takesBack)(
+  "a fixer that takes back a commit and leaves changes %s is told, and can put it right",
+  async (_, takeBack, line) => {
+    const left: unknown[] = [];
+    const found: unknown[] = [];
+    await start([
+      builds({ "README.md": "changed\n" }),
+      finds("a name is wrong"),
+      does(() => {
+        takeBack();
+        left.push(inClone());
+      }, fixed),
+      notes(found, does(commitsAgain, fixed)),
+      approves(),
+    ]);
+    await reaches("publish running");
+    expect(asked(3)).toMatchObject({ role: "fixer", resume: `session-${sessions - 2}` });
+    expect(asked(3).message).toContain("history was rewritten");
+    expect(asked(3).message).toContain(line);
+    expect(found).toEqual(left);
+    expect(gitIn(fixture.project.checkout, "show", BRANCH)).toContain("+again");
+  },
+);
+
+test.each(takesBack)(
+  "a fixer that takes back a commit twice and leaves changes %s makes the run stuck with that reason",
+  async (_, takeBack, line) => {
+    await start([
+      builds({ "README.md": "changed\n" }),
+      finds("a name is wrong"),
+      does(takeBack, fixed),
+      does(() => {
+        startsOver();
+        takeBack();
+      }, fixed),
+    ]);
+    await reaches("fix stuck");
+    expect(roles()).toEqual(["builder", "reviewer", "fixer", "fixer"]);
+    expect(run()).toMatchObject({ sent_back: 1, attempts: 0 });
+    expect(run().reason).toContain("history was rewritten");
+    expect(run().reason).toContain(line);
+    expect(run().reason).not.toContain("git in the workspace");
+  },
+);
+
+test.each(takesBack)(
+  "a fixer whose plan is used up after it took back a commit, with changes %s, goes on with them",
+  async (_, takeBack) => {
+    const left: unknown[] = [];
+    const found: unknown[] = [];
+    await start([
+      builds({ "README.md": "changed\n" }),
+      finds("a name is wrong"),
+      () => {
+        takeBack();
+        left.push(inClone());
+        return [
+          { kind: "session", id: "used-up" },
+          { kind: "usage_limit", resumeAt: null },
+        ];
+      },
+      notes(found, does(commitsAgain, fixed)),
+      approves(),
+    ]);
+    await reaches("fix waiting_usage");
+    now += 31 * 60_000;
+    engine.look();
+    await reaches("publish running");
+    expect(asked(3)).toMatchObject({ role: "fixer", resume: "used-up" });
+    expect(asked(3).message).toBeUndefined();
+    expect(found).toEqual(left);
+  },
+);
+
 test("work that comes back names the branch that Dawnshift takes", async () => {
   await start([finished(built), finished(built)]);
   await reaches("build stuck");
