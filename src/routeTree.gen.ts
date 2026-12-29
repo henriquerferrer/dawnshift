@@ -14,6 +14,7 @@ import { Route as PairRouteImport } from './routes/pair.tsx'
 import { Route as WaitingRouteImport } from './routes/waiting.tsx'
 import { Route as ApiEventsRouteImport } from './routes/api/events.ts'
 import { Route as ApiHealthRouteImport } from './routes/api/health.ts'
+import { Route as ProjectsIndexRouteImport } from './routes/projects.index.tsx'
 import { Route as ProjectsIdRouteImport } from './routes/projects.$id.tsx'
 import { Route as RunsIndexRouteImport } from './routes/runs.index.tsx'
 import { Route as RunsIdRouteImport } from './routes/runs.$id.tsx'
@@ -43,6 +44,11 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
+  id: '/projects/',
+  path: '/projects/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProjectsIdRoute = ProjectsIdRouteImport.update({
   id: '/projects/$id',
   path: '/projects/$id',
@@ -67,6 +73,7 @@ export interface FileRoutesByFullPath {
   '/api/health': typeof ApiHealthRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/runs/$id': typeof RunsIdRoute
+  '/projects/': typeof ProjectsIndexRoute
   '/runs/': typeof RunsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -77,6 +84,7 @@ export interface FileRoutesByTo {
   '/api/health': typeof ApiHealthRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/runs/$id': typeof RunsIdRoute
+  '/projects': typeof ProjectsIndexRoute
   '/runs': typeof RunsIndexRoute
 }
 export interface FileRoutesById {
@@ -88,6 +96,7 @@ export interface FileRoutesById {
   '/api/health': typeof ApiHealthRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/runs/$id': typeof RunsIdRoute
+  '/projects/': typeof ProjectsIndexRoute
   '/runs/': typeof RunsIndexRoute
 }
 export interface FileRouteTypes {
@@ -100,6 +109,7 @@ export interface FileRouteTypes {
     | '/api/health'
     | '/projects/$id'
     | '/runs/$id'
+    | '/projects/'
     | '/runs/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -110,6 +120,7 @@ export interface FileRouteTypes {
     | '/api/health'
     | '/projects/$id'
     | '/runs/$id'
+    | '/projects'
     | '/runs'
   id:
     | '__root__'
@@ -120,6 +131,7 @@ export interface FileRouteTypes {
     | '/api/health'
     | '/projects/$id'
     | '/runs/$id'
+    | '/projects/'
     | '/runs/'
   fileRoutesById: FileRoutesById
 }
@@ -131,6 +143,7 @@ export interface RootRouteChildren {
   ApiHealthRoute: typeof ApiHealthRoute
   ProjectsIdRoute: typeof ProjectsIdRoute
   RunsIdRoute: typeof RunsIdRoute
+  ProjectsIndexRoute: typeof ProjectsIndexRoute
   RunsIndexRoute: typeof RunsIndexRoute
 }
 
@@ -171,6 +184,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/projects/': {
+      id: '/projects/'
+      path: '/projects'
+      fullPath: '/projects/'
+      preLoaderRoute: typeof ProjectsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/projects/$id': {
       id: '/projects/$id'
       path: '/projects/$id'
@@ -203,6 +223,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiHealthRoute: ApiHealthRoute,
   ProjectsIdRoute: ProjectsIdRoute,
   RunsIdRoute: RunsIdRoute,
+  ProjectsIndexRoute: ProjectsIndexRoute,
   RunsIndexRoute: RunsIndexRoute,
 }
 export const routeTree = rootRouteImport

@@ -27,6 +27,19 @@ export function withdrawCommand(db: Db, id: number): boolean {
   });
 }
 
+/**
+ * For a page that waited long enough: takes the command back if nobody has claimed it. Gives the
+ * answer if there is one, and undefined while the runner works on it. Unlike `withdrawCommand`, it
+ * can be asked again after its reply was lost.
+ */
+export function settleCommand(db: Db, id: number): "withdrawn" | CommandAnswer | undefined {
+  return write(db, () => {
+    withdrawCommand(db, id);
+    const withdrawn = db.prepare("SELECT withdrawn_at FROM commands WHERE id = ?").pluck().get(id);
+    return typeof withdrawn === "number" ? "withdrawn" : readAnswer(db, id);
+  });
+}
+
 export function readAnswer(db: Db, id: number): CommandAnswer | undefined {
   const answer = db.prepare("SELECT answer FROM commands WHERE id = ?").pluck().get(id);
   return typeof answer === "string" ? CommandAnswer.parse(JSON.parse(answer)) : undefined;

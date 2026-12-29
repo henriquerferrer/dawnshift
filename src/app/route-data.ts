@@ -3,8 +3,8 @@ import { type AnyRoute, type AnyRouteMatch, createRouter } from "@tanstack/react
 /** An entry of the main navigation. */
 export type Entry = "waiting" | "runs" | "project";
 
-/** Where the project is. A placeholder until F1.14 reads which project there is. */
-export const PROJECT = { to: "/projects/$id", params: { id: "1" } } as const;
+/** Leads on to the project that is set up. */
+export const PROJECT = { to: "/projects" } as const;
 
 /** What a screen can have to say about the data it reads. */
 export type State = "ready" | "loading" | "empty" | "failed";

@@ -61,6 +61,22 @@ export function readRun(db: Db, id: number): { run: Run; events: RunEvent[] } | 
   })();
 }
 
+/** What a list of runs shows of each. */
+export type RunSummary = Pick<
+  Run,
+  "id" | "feature_id" | "feature_title" | "stage" | "status" | "reason" | "started_at" | "ended_at"
+>;
+
+/** The runs of a project, newest first. */
+export function readRuns(db: Db, projectId: string): RunSummary[] {
+  return db
+    .prepare<[string], RunSummary>(
+      `SELECT id, feature_id, feature_title, stage, status, reason, started_at, ended_at
+       FROM runs WHERE project_id = ? ORDER BY id DESC`,
+    )
+    .all(projectId);
+}
+
 /** The run that has not ended, if there is one. The database allows one at a time. */
 export function openRun(db: Db): Run | undefined {
   return db.prepare<[], Run>("SELECT * FROM runs WHERE ended_at IS NULL").get();

@@ -9,6 +9,7 @@ import {
   readAnswer,
   recoverCommands,
   sendCommand,
+  settleCommand,
   withdrawCommand,
 } from "./commands.ts";
 import { type Db, openDb } from "./db/open.ts";
@@ -67,6 +68,19 @@ test("a withdrawn command is not claimed, and a claimed one is not withdrawn", (
   answerCommand(db, claimed, { ok: true, result: null });
   expect(withdrawCommand(db, claimed)).toBe(false);
   expect(withdrawCommand(db, 999)).toBe(false);
+});
+
+test("settling takes a command back, or says what became of it, however often it is asked", () => {
+  const open = sendCommand(db, "start");
+  expect(settleCommand(db, open)).toBe("withdrawn");
+  expect(settleCommand(db, open)).toBe("withdrawn");
+  expect(claimCommand(db)).toBeUndefined();
+
+  const claimed = sendCommand(db, "start");
+  claimCommand(db);
+  expect(settleCommand(db, claimed)).toBeUndefined();
+  answerCommand(db, claimed, { ok: true, result: { id: 1 } });
+  expect(settleCommand(db, claimed)).toEqual({ ok: true, result: { id: 1 } });
 });
 
 test("with two processes claiming at the same moment, one gets the command", async () => {

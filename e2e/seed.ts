@@ -1,9 +1,12 @@
 // Fills a data folder for the browser tests, before the app starts on it.
 
+import { writeFileSync } from "node:fs";
 import { signal } from "../src/core/changes.ts";
-import type { Question } from "../src/core/contract.ts";
+import type { Feature, Question } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode, pairDevice } from "../src/core/devices.ts";
+import { saveFeatures } from "../src/core/features.ts";
+import { projectsPath } from "../src/core/project.ts";
 import { beat, RUNNER } from "../src/core/runner-status.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { saveQuestion } from "../src/runner/questions.ts";
@@ -12,9 +15,58 @@ import { saveQuestion } from "../src/runner/questions.ts";
 export function seed(dataDir: string, content: "ready" | "empty"): void {
   const db = openDb(databasePath(dataDir), "normal");
   runnerAnswers(db);
+  addProject(dataDir);
+  const features = content === "ready" ? [READY, NOT_READY] : [];
+  saveFeatures(db, "caduceus", { features });
   if (content === "ready") ask(db);
   db.close();
 }
+
+/** Describes the project to the app and the runner. `repo` is where the runner fetches it from. */
+export function addProject(dataDir: string, repo = "/nowhere"): void {
+  const project = {
+    id: "caduceus",
+    name: "Caduceus",
+    repo,
+    defaultBranch: "main",
+    checkout: "checkouts/caduceus",
+    allowedHosts: [],
+  };
+  writeFileSync(projectsPath(dataDir), JSON.stringify([project]));
+}
+
+export const READY: Feature = {
+  id: "F2.5",
+  title: "An invitation says when it expires",
+  group: "ready",
+  reason: null,
+  body: `---
+id: F2.5
+title: An invitation says when it expires
+status: todo
+---
+
+# F2.5 — An invitation says when it expires
+
+Asked for by two clinics.
+
+## Spec
+- **Surface:** \`internal/invites/\`, and
+  the email that goes out.
+- **Out of scope:** reminders.
+
+## Acceptance
+- the email names the day.
+`,
+};
+
+export const NOT_READY: Feature = {
+  id: "F2.6",
+  title: "An expired invitation can be renewed",
+  group: "not_ready",
+  reason: "waits for F2.5",
+  body: "",
+};
 
 export const INVITES: Question = {
   text: "May the run edit the invite test? The new index makes an old test fail, because it creates the same invite twice.",
