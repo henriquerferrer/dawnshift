@@ -8,8 +8,11 @@ import { type Db, openDb } from "../core/db/open.ts";
 import { beat } from "../core/runner-status.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
 import { ClaudeRunner } from "./agents/runner.ts";
+import { KeepAwake } from "./awake.ts";
 import { checkBeforeStart, checkContainer } from "./container/check.ts";
 import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
+import { checkUp } from "./doctor.ts";
+import { rotateLogs } from "./logs.ts";
 import { Engine, type Stages, UnfitFeature } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
 import { Alerts } from "./push/alerts.ts";
@@ -28,6 +31,7 @@ import { removeEnded, removeWorkspace } from "./workspace/folders.ts";
 
 const BEAT_EVERY = 5000;
 const LOOK_EVERY = 500;
+const ROTATE_EVERY = 60_000;
 
 /**
  * What to do for each kind of command. The result is saved as JSON. A throw refuses the command, and
@@ -116,6 +120,7 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
     stop: (payload) => engine.stop(RunId.parse(payload).id),
     retry: (payload) => engine.resume(RunId.parse(payload).id, "retry"),
     test_alert: () => alerts.sendTest(),
+    doctor: () => checkUp(dir),
   });
   const engine = new Engine(
     db,
@@ -134,6 +139,10 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
   // that waited for a runner is carried out before any work begins.
   setInterval(() => engine.look(), LOOK_EVERY);
   setInterval(() => alerts.look(), LOOK_EVERY);
+  if (process.platform === "darwin") {
+    const awake = new KeepAwake(db);
+    setInterval(() => awake.look(), LOOK_EVERY);
+  }
   // Also what a run that ended just before the last runner did still needs.
   keepFresh(db, dir);
   // First the containers of the last runner, because an agent in one could still be writing.
@@ -148,6 +157,9 @@ const complain = (error: Error) => console.error(error.message);
 if (import.meta.main) {
   try {
     const dir = createDataDir();
+    // Before anything that can fail: a runner that ends early is started again and again.
+    rotateLogs(dir);
+    setInterval(() => rotateLogs(dir), ROTATE_EVERY);
     const parts: Parts = {
       dir,
       agents: new ClaudeRunner(dir),

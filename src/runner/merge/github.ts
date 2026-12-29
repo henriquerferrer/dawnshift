@@ -66,6 +66,14 @@ async function send<T>(
   return shape.parse(JSON.parse(said));
 }
 
+const Access = z.object({ permissions: z.object({ push: z.boolean() }) });
+
+/** Whether the account that Dawnshift works with may push to the project. */
+export async function mayPush(project: Project, programs: Programs): Promise<boolean> {
+  const said = await api(project, programs, "repos/{owner}/{repo}");
+  return Access.parse(JSON.parse(said)).permissions.push;
+}
+
 const PAGE = 100;
 
 /** Reads a list, which GitHub gives in pages. */

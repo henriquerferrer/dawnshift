@@ -1,6 +1,7 @@
 // Stands in for Claude's servers, in a container that fixture.ts starts. It prints each request on a
 // line, and answers "pong" in two parts with a second between them. When it is given turns, as JSON
-// in its first argument, it plays those first, one for each request that an agent sends.
+// in its first argument, it plays those first, one for each request that an agent sends. The models
+// "used-up" and "refused" get no answer: the plan is used up, or the login is wrong.
 import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { createServer } from "node:https";
@@ -23,6 +24,14 @@ createServer(options, async (request, response) => {
   const { method, url, headers } = request;
   const body = JSON.parse(text);
   console.log(JSON.stringify({ method, url, headers, body }));
+  if (body.model === "used-up")
+    return refuse(response, { limitUntil: Math.floor(Date.now() / 1000) + 3600 });
+  if (body.model === "refused") {
+    const error = { type: "authentication_error", message: "Invalid bearer token" };
+    response.writeHead(401, { "content-type": "application/json" });
+    response.end(JSON.stringify({ type: "error", error }));
+    return;
+  }
   const turn = body.tools?.length > 0 ? turns.shift() : undefined;
   if (turn && "silence" in turn) return;
   if (turn && "limitUntil" in turn) return refuse(response, turn);

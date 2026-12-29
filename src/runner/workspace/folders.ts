@@ -93,7 +93,18 @@ async function removeNow(dir: string, run: Run): Promise<void> {
   const there = isFolder(dirname(folder)) && isFolder(folder);
   if (there) claim(folder, run);
   await inTurn(() => removeBranch(dir, project, run));
-  if (!there) return;
+  if (there) await removeFolder(folder);
+}
+
+/** Removes the folders of a check, which is no real run and has no branch. */
+export async function removeTrial(dir: string, run: Owner): Promise<void> {
+  const folder = join(projectFolder(dir, projectOf(dir, run)), `run-${run.id}`);
+  if (!isFolder(dirname(folder)) || !isFolder(folder)) return;
+  claim(folder, run);
+  await removeFolder(folder);
+}
+
+async function removeFolder(folder: string): Promise<void> {
   // An agent may have closed some of its folders. Neither program follows the links it finds.
   await start("/bin/chmod", ["-R", "u+rwx", folder]).catch(() => {});
   // The note about its owner goes last, so that a removal that was cut short can be done again.

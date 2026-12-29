@@ -56,6 +56,14 @@ agent-image:
 start-runner:
     node src/runner/main.ts
 
+# Sets Dawnshift up on this Mac, and starts the app and the runner as services. Can be run again.
+install-service *args:
+    bash scripts/install-service.sh {{ args }}
+
+# Looks for what is missing on this Mac, and says how to fix it.
+doctor:
+    node src/cli/main.ts doctor
+
 # Meta recipes for agent ergonomics — keep these names; CI and the playbook
 # depend on them. `ci-local` is the full gate: CLAUDE.md's sweap config sets
 # `verify.e2e` (the command CI runs as the authoritative merge gate) to something

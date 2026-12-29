@@ -120,7 +120,8 @@ function api(): void {
   };
   const [, id, attempt] =
     /^(?:actions\/runs|check-runs|actions\/jobs)\/(\d+)(?:\/attempts\/(\d+))?/.exec(path) ?? [];
-  if (/^(pulls|issues)\b/.test(path)) aboutPulls(path, searchParams, inPages);
+  if (path === "") say({ id: OWN, permissions: { pull: true, push: !github.readOnly } });
+  else if (/^(pulls|issues)\b/.test(path)) aboutPulls(path, searchParams, inPages);
   else if (path === "activity") say(activityOf(searchParams.get("ref") ?? ""));
   else if (path.startsWith("compare/")) {
     const [base = "", head = ""] = path.slice("compare/".length).split("...");

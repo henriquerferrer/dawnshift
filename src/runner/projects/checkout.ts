@@ -14,6 +14,12 @@ export const DRIVER_NOTES = ".claude/sweap-merge";
 /** How long the driver counts as alive after its last sign of life, in seconds. As in the driver. */
 const DRIVER_SILENCE = 130;
 
+/**
+ * Where the programs are that work in the clone: git, `gh` and those of the merge driver. The services
+ * have the same `PATH`, which is not that of a terminal.
+ */
+export const PROGRAM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+
 /** Settings that hold for every git in the clone, whatever its own settings say. */
 const SETTINGS = {
   "core.symlinks": "false",
@@ -34,7 +40,7 @@ export function environment({ checkout }: Project): Record<string, string> {
     [`GIT_CONFIG_VALUE_${index}`, value],
   ]);
   return {
-    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    PATH: PROGRAM_PATH,
     LC_ALL: "C",
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
