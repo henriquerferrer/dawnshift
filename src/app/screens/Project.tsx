@@ -1,5 +1,5 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { Link, useLinkProps, useNavigate } from "@tanstack/react-router";
+import { Link, useLinkProps, useRouter } from "@tanstack/react-router";
 import { type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import type { Overview } from "../../core/project.ts";
 import type { RunSummary } from "../../core/runs.ts";
@@ -60,7 +60,7 @@ type ListsProps = {
 
 function Lists({ id, name, overview, onReadAgain }: ListsProps) {
   const { list, openRun, runs } = overview;
-  const navigate = useNavigate();
+  const router = useRouter();
   const { progress, send } = useCommand();
   const [open, setOpen] = useState<string>();
   /** The last press on Start, until a row is opened or closed. */
@@ -87,6 +87,12 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
     if (progress === "idle") setTried(undefined);
   }
 
+  /** This screen stays while the next one is read. The router's address is the next one by then. */
+  function isLeaving(): boolean {
+    const here = router.buildLocation({ to: "/projects/$id", params: { id } });
+    return router.history.location.pathname !== here.pathname;
+  }
+
   function start(press: Try) {
     // Kept with the first press, which is the one that counts.
     if (progress === "idle") setTried(press);
@@ -94,7 +100,12 @@ function Lists({ id, name, overview, onReadAgain }: ListsProps) {
       () => startRun({ data: { projectId: id, featureId: press.feature.id } }),
       async (end) => {
         if (typeof end === "object" && end.ok) {
-          await navigate(
+          if (isLeaving()) {
+            // The Project link leads back here, where a press without an end would hold its row.
+            setTried(undefined);
+            return;
+          }
+          await router.navigate(
             end.run === null ? { to: "/runs" } : { to: "/runs/$id", params: { id: `${end.run}` } },
           );
           return;

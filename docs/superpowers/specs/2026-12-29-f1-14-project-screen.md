@@ -15,7 +15,7 @@ The item file `roadmap/F1.14.md` is the spec; this note adds what it leaves open
 | the reply to taking it back is lost | asks again after two seconds |
 | that reply does not come at all | goes on listening for the answer, and asks again after 15 seconds |
 | the reply to Start itself is lost | says that it is not known whether the run starts |
-| the owner goes to another screen first | does not bring them to the run |
+| the owner goes to another screen first, also when that one is still loading | does not bring them to the run |
 
 Check again goes the same way, with the command `refresh`.
 
@@ -76,6 +76,7 @@ In `e2e/project.spec.ts`, unless another file is named.
 | the focus goes while the owner is in another tab | "what had the focus goes while the owner is in another tab, and the focus is there again" |
 | a refresh that fails, and works again | "a refresh that fails shows the age of the list, until one works again" |
 | what becomes of a run | "what becomes of a run changes Runs and Start without a reload" |
+| leaving while a run starts | "leaving the page while a run starts does not bring the owner to it", "a run that starts while … still leads to another screen does not bring the owner to it", "a run that starts while the Project link is followed does not hold its feature under Ready" |
 | Start twice | "pressing Start twice quickly creates one run" |
 | a run is open | "with a run open there is no Start, and the link opens that run" |
 | the runner is off, or claimed the command just before | "with the runner off, Start gives up after 15 seconds, and nothing starts later", "a runner that claimed the command just before is waited for", "an answer is heard while a withdrawal hangs" |

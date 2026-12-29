@@ -510,6 +510,90 @@ test("leaving the page while a run starts does not bring the owner to it", async
   await expect(page).toHaveURL(`${app.url}/waiting`);
 });
 
+/**
+ * Presses Start and has the owner `leave`. The run starts while the next screen is still being read,
+ * with the Project screen in sight. Returns the run's id once the page has heard of it.
+ */
+async function startWhileLeaving(
+  db: Db,
+  page: Page,
+  leave: () => Promise<unknown>,
+): Promise<number> {
+  await row(page, /^F2\.5/).click();
+  await pressStart(page);
+  let release = () => {};
+  const released = new Promise<void>((done) => {
+    release = done;
+  });
+  let held = 0;
+  // What a screen reads on the way in has no payload. The question for the answer has one.
+  await page.route(FUNCTIONS, async (route) => {
+    const request = route.request();
+    if (request.method() === "GET" && !request.url().includes("payload=")) {
+      held++;
+      await released;
+    }
+    await route.fallback();
+  });
+  // The page's clock stands still, or "Loading" would take the place of the Project screen.
+  await page.clock.pauseAt((await now(page)) + 1000);
+  await leave();
+  await expect.poll(() => held).toBeGreaterThan(0);
+  const command = claimCommand(db);
+  const id = getStuck(db, "a run", "F2.5");
+  answerCommand(db, command?.id as number, { ok: true, result: { id } });
+  await expect
+    .poll(async () => {
+      await page.clock.runFor(20);
+      return starting(page).count();
+    })
+    .toBe(0);
+  await expect(row(page, /^F2\.5/)).toBeVisible();
+  release();
+  await page.clock.resume();
+  return id;
+}
+
+const WAYS_OUT: Record<string, (page: Page) => Promise<unknown>> = {
+  "a link": (page) => page.getByRole("link", { name: /^Waiting/ }).click(),
+  Back: (page) => page.goBack(),
+};
+
+for (const [name, leave] of Object.entries(WAYS_OUT)) {
+  test(`a run that starts while ${name} still leads to another screen does not bring the owner to it`, async ({
+    app,
+    db,
+    page,
+  }) => {
+    fill(app, db);
+    await page.clock.install();
+    await open(app, page, "/waiting");
+    await projectLink(page).click();
+    await expect(page).toHaveURL(app.url + ADDRESS);
+    await startWhileLeaving(db, page, () => leave(page));
+    await expect(main(page).getByRole("heading", { name: "Waiting" })).toBeVisible();
+    await page.waitForTimeout(1000);
+    await expect(page).toHaveURL(`${app.url}/waiting`);
+  });
+}
+
+test("a run that starts while the Project link is followed does not hold its feature under Ready", async ({
+  app,
+  db,
+  page,
+}) => {
+  fill(app, db);
+  await page.clock.install();
+  await open(app, page);
+  const id = await startWhileLeaving(db, page, () => projectLink(page).click());
+  await expect(page).toHaveURL(app.url + ADDRESS);
+  await expect(group(page, "Ready").getByRole("link", { name: `Open run ${id}` })).toBeVisible();
+
+  endRun(db, id, "merged");
+  saveFeatures(db, "caduceus", { features: [{ ...READY, group: "done" }, NOT_READY] });
+  await expect(main(page)).toContainText("No feature is ready to build.");
+});
+
 test("a refused start shows the reason beside the button, and the row stays open", async ({
   app,
   db,
