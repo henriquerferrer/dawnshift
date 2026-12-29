@@ -1,7 +1,7 @@
 // Stands in for `gh`. It answers from the file that its first argument names (see fixture.ts), and
 // adds what it was asked to the log beside that.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { type GitHub, OWN, type Pull } from "./fixture.ts";
 
@@ -22,8 +22,15 @@ const command = args.slice(0, 2).join(" ");
 const wait = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
 await wait(read().slow);
 /** The file for this says which questions have to wait: those with that text in them. */
-const isHeld = () =>
-  existsSync(`${file}.hold`) && args.join(" ").includes(readFileSync(`${file}.hold`, "utf8"));
+const isHeld = () => {
+  try {
+    return args.join(" ").includes(readFileSync(`${file}.hold`, "utf8"));
+  } catch (error) {
+    // The test can take the file away at any moment, so to look for it first is not enough.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+};
 while (command !== "auth token" && isHeld()) await wait(10);
 const github = read();
 
