@@ -15,6 +15,7 @@ import {
 } from "../questions.ts";
 import {
   type Change,
+  closed,
   type NewEvent,
   next,
   type Outcome,
@@ -63,6 +64,11 @@ export type Context = {
 export type StageRunner = (run: Run, ctx: Context) => Promise<Outcome>;
 export type Stages = Readonly<Record<Stage, StageRunner>>;
 
+/** What became of the pull request of a stopped run. `number` is null when there was none. */
+export type Left = { kind: "merged"; reason?: string } | { kind: "closed"; number: number | null };
+
+const MINUTE = 60_000;
+
 /**
  * Takes the open run through its stages. It is the only code that changes a run. What it goes by is
  * in the database, so a new engine there carries on where the last one ended.
@@ -72,6 +78,10 @@ export class Engine {
   readonly #stages: Stages;
   readonly #refresh: () => Promise<Fresh>;
   readonly #remove: (run: Run) => Promise<void>;
+  readonly #close: (run: Run) => Promise<Left>;
+  /** When to look for pull requests that stopped runs left open. At first, for the last runner's. */
+  #closeAt = 0;
+  #closing: Promise<void> = Promise.resolve();
   /** The tries under way, by run. */
   readonly #tries = new Map<number, AbortController>();
   /** How many times a run has ended here. */
@@ -79,18 +89,20 @@ export class Engine {
 
   /**
    * `refresh` reads the project's features again and saves them. `remove` removes the workspace of
-   * a run that ended.
+   * a run that ended. `close` closes the pull request of a stopped run, unless that has merged.
    */
   constructor(
     db: Db,
     stages: Stages,
     refresh: () => Promise<Fresh>,
     remove: (run: Run) => Promise<void> = async () => {},
+    close: (run: Run) => Promise<Left> = async () => ({ kind: "closed", number: null }),
   ) {
     this.#db = db;
     this.#stages = stages;
     this.#refresh = refresh;
     this.#remove = remove;
+    this.#close = close;
   }
 
   /** Begins a run for a feature, if that is ready now and no other run is open. */
@@ -152,6 +164,7 @@ export class Engine {
 
   /** Does what is due for the open run. Belongs in a timer, because nothing else watches the time. */
   look(): void {
+    if (this.#closeAt <= clock.now()) this.#closeSoon();
     const run = openRun(this.#db);
     if (!run || this.#tries.has(run.id)) return;
     if (run.resume_at !== null && run.resume_at > clock.now()) return;
@@ -185,13 +198,53 @@ export class Engine {
     this.look();
   }
 
-  /** Removes the workspace of a run that ended, unless a stage still works in it. */
+  /** Sees to what a run that ended leaves behind, unless a stage still works on it. */
   #clean(id: number): void {
     const run = readRun(this.#db, id)?.run;
     if (!run || run.ended_at === null || this.#tries.has(id)) return;
     this.#remove(run).catch((error: Error) => {
       console.error(`the workspace of run ${id} is still there: ${error.message}`);
     });
+    if (run.status === "stopped") this.#closeSoon();
+  }
+
+  #closeSoon(): void {
+    this.#closeAt = Number.POSITIVE_INFINITY;
+    this.#closing = this.#closing.then(() => this.#closeStopped());
+  }
+
+  /** Closes what stopped runs left open on GitHub. A failure is tried again after a minute. */
+  async #closeStopped(): Promise<void> {
+    for (const id of this.#notClosed()) {
+      const run = readRun(this.#db, id)?.run;
+      // A stage at work can still open one. This is done again when it is over.
+      if (!run || this.#tries.has(id)) continue;
+      try {
+        const left = await this.#close(run);
+        this.#change(id, (now) =>
+          left.kind === "merged" ? this.#after(now, left) : closed(now, left.number),
+        );
+        if (left.kind === "merged") this.#clean(id);
+      } catch (error) {
+        const reason = (error as Error).message;
+        console.error(`the pull request of run ${id} is still open: ${reason}`);
+        this.#closeAt = clock.now() + MINUTE;
+      }
+    }
+  }
+
+  /** The stopped runs that got as far as GitHub, and whose end there is not saved. */
+  #notClosed(): number[] {
+    return this.#db
+      .prepare<[], number>(
+        `SELECT id FROM runs WHERE status = 'stopped'
+           AND (stage IN ('publish', 'checks', 'merge')
+             OR id IN (SELECT run_id FROM run_events WHERE stage = 'publish'))
+           AND id NOT IN (SELECT run_id FROM run_events WHERE kind = 'closed')
+         ORDER BY id`,
+      )
+      .pluck()
+      .all();
   }
 
   #context(run: Run, signal: AbortSignal): Context {

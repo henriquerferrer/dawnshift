@@ -57,6 +57,16 @@ export async function backlogDir(project: Project): Promise<string> {
   return dir.endsWith("/") ? dir : `${dir}/`;
 }
 
+/** The text of a feature's own file as `listFeatures` gives it. Belongs in `withFreshCheckout`. */
+export async function readFeature(
+  project: Project,
+  id: string,
+): Promise<{ path: string; body: string | undefined }> {
+  const dir = await backlogDir(project);
+  const items = await readItems(project, dir);
+  return { path: `${dir}${id}.md`, body: items.find((item) => item.id === id)?.body };
+}
+
 async function readItems(project: Project, dir: string): Promise<Item[]> {
   let listing: string;
   try {

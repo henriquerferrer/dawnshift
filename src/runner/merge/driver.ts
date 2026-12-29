@@ -1,22 +1,11 @@
 // Runs Dawnshift's own copy of sweap's merge driver. It is the one way to merge a pull request.
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { clock } from "../../core/clock.ts";
-import {
-  DRIVER_NOTES,
-  environment,
-  hasNotes,
-  runIn,
-  TIME_LIMIT,
-  withFreshCheckout,
-} from "../projects/checkout.ts";
+import { DRIVER_NOTES, hasNotes, runIn, withFreshCheckout } from "../projects/checkout.ts";
 import { type Project, readProject } from "../projects/project.ts";
-
-const start = promisify(execFile);
+import { ask, logIn, PROGRAMS, type Programs } from "./github.ts";
 
 /** A failed check, and the number of its job on GitHub, which leads to its log. */
 export type Check = { name: string; job: number };
@@ -33,15 +22,6 @@ export type Answer =
 
 export type RerunAnswer = { kind: "again" } | { kind: "refused"; reason: string };
 
-/** The programs to run, and what the driver finds in its environment besides the login. */
-export type Programs = { hooks: string; gh: string; env: Record<string, string> };
-
-const PROGRAMS: Programs = {
-  hooks: fileURLToPath(new URL("../../../vendor/sweap/hooks/", import.meta.url)),
-  gh: "gh",
-  env: {},
-};
-
 const PROJECT_NOTES = `the project has files in ${DRIVER_NOTES}, where the merge driver keeps its own`;
 
 /** How long the driver may find no check, or somebody else at work. */
@@ -49,14 +29,21 @@ const PATIENCE = 30 * 60_000;
 
 /**
  * Asks the driver once about the pull request, which it merges when its checks have passed. What
- * it checks in the clone is the default branch as it is now. `dir` is the data folder.
+ * it checks in the clone is the default branch as it is now. `dir` is the data folder. When `signal`
+ * is aborted, this rejects and the driver ends, though GitHub may just have been told to merge.
  */
-export async function tick(dir: string, pr: number, programs = PROGRAMS): Promise<Answer> {
+export async function tick(
+  dir: string,
+  pr: number,
+  programs = PROGRAMS,
+  signal?: AbortSignal,
+): Promise<Answer> {
   const project = readProject(dir);
   return withFreshCheckout(project, async () => {
     // The driver believes its notes, such as one that says the pull request has merged.
     if (await hasNotes(project)) return { kind: "stuck", reason: PROJECT_NOTES };
-    const { word, reason, line, status } = await drive(project, programs, "tick", `${pr}`);
+    const asked = ["tick", `${pr}`];
+    const { word, reason, line, status } = await drive(project, programs, asked, signal);
     const waits = word === "missing" || word.startsWith("held-by:");
     if (hasWaitedTooLong(project, pr, waits)) return { kind: "stuck", reason };
     if (waits) return { kind: "again" };
@@ -92,7 +79,7 @@ export async function rerun(
   const project = readProject(dir);
   return withFreshCheckout(project, async () => {
     if (await hasNotes(project)) return { kind: "refused", reason: PROJECT_NOTES };
-    const said = await drive(project, programs, "rerun", `${pr}`, "--reason", reason);
+    const said = await drive(project, programs, ["rerun", `${pr}`, "--reason", reason]);
     if (said.word === "pending") return { kind: "again" };
     return { kind: "refused", reason: said.word === "refused" ? said.reason : said.line };
   });
@@ -101,7 +88,12 @@ export async function rerun(
 type Said = { word: string; reason: string; line: string; status: number };
 
 /** Runs the driver in the clone, and returns the line it ends with. */
-async function drive(project: Project, programs: Programs, ...args: string[]): Promise<Said> {
+async function drive(
+  project: Project,
+  programs: Programs,
+  args: string[],
+  signal?: AbortSignal,
+): Promise<Said> {
   const script = join(programs.hooks, "sweap-merge.sh");
   let login: Record<string, string>;
   try {
@@ -111,20 +103,12 @@ async function drive(project: Project, programs: Programs, ...args: string[]): P
     return { word: "failed", reason, line: reason, status: 1 };
   }
   const extra = { ...programs.env, ...login };
-  const { status, stdout, stderr } = await runIn(project, "/bin/bash", [script, ...args], extra);
+  const command = [script, ...args];
+  const ended = await runIn(project, "/bin/bash", command, extra, undefined, signal);
+  const { status, stdout, stderr } = ended;
   const line = (stdout.trim() || stderr.trim()).split("\n").at(-1) ?? "";
   const [, word = "", reason = ""] = /^(\S*)\s*(.*)$/.exec(line) ?? [];
   return { word, reason, line, status };
-}
-
-/**
- * The owner's login for GitHub, for programs that work in the clone. They get it without the
- * owner's home folder, whose settings could have git run something of the project.
- */
-async function logIn(project: Project, { gh }: Programs): Promise<Record<string, string>> {
-  const env = { ...process.env, PATH: environment(project).PATH };
-  const { stdout } = await start(gh, ["auth", "token"], { env, timeout: TIME_LIMIT });
-  return { HOME: "/var/empty", GH_TOKEN: stdout.trim() };
 }
 
 /** Whether the driver has had to wait for half an hour. Noted in a file, to outlive a restart. */
@@ -234,18 +218,4 @@ const Annotations = z.array(z.object({ message: z.string().nullable() }));
 async function wantsChanges(project: Project, programs: Programs, job: number): Promise<boolean> {
   const says = await ask(project, programs, `check-runs/${job}/annotations`, Annotations);
   return says.some(({ message }) => message?.startsWith("Reviewer verdict is needs-work"));
-}
-
-/** Reads from GitHub. The clone's address tells `gh` which project. */
-async function ask<T>(
-  project: Project,
-  programs: Programs,
-  path: string,
-  shape: z.ZodType<T>,
-): Promise<T> {
-  const args = ["api", `repos/{owner}/{repo}/${path}`];
-  const login = await logIn(project, programs);
-  const { status, stdout, stderr } = await runIn(project, programs.gh, args, login);
-  if (status !== 0) throw new Error(`gh api ${path}: ${stderr.trim() || status}`);
-  return shape.parse(JSON.parse(stdout));
 }

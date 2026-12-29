@@ -26,7 +26,8 @@ export type Status = z.infer<typeof Status>;
 
 /**
  * What an event of a run tells: that it started, how a stage ended, why the run went on after a
- * wait, or that it was stopped. `dismissed` is a finding the fixer left as it was, with its reason
+ * wait, or that it was stopped. `closed`: a stopped run has no open pull request any more.
+ * `dismissed` is a finding the fixer left as it was, with its reason
  * as the detail, and `note` is what a stage says about its own work.
  */
 export const EventKind = z.enum([
@@ -45,6 +46,7 @@ export const EventKind = z.enum([
   "usage_reset",
   "retry",
   "stopped",
+  "closed",
   "dismissed",
   "note",
 ]);

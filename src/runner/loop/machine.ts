@@ -169,6 +169,13 @@ export function stop(run: Run, now: number): Change {
   };
 }
 
+/** A stopped run has no open pull request any more. `number` is null when there never was one. */
+export function closed(run: Run, number: number | null): Change {
+  const text =
+    number === null ? "There was no pull request to close" : `Closed the pull request #${number}`;
+  return { run, events: [event("closed", text)] };
+}
+
 function merged(run: Run, { reason = null }: { reason?: string | null }, now: number): Change {
   return {
     run: { ...run, status: "merged", reason, ended_at: now },

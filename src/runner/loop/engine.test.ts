@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { clock } from "../../core/clock.ts";
 import { type Feature, Stage } from "../../core/contract.ts";
 import { type Db, openDb, write } from "../../core/db/open.ts";
 import { openRun, type Run, readRun } from "../../core/runs.ts";
-import { type Context, Engine, type Stages } from "./engine.ts";
+import { type Context, Engine, type Left, type Stages } from "./engine.ts";
 import { type Outcome, Stuck } from "./machine.ts";
 
 const MINUTE = 60_000;
@@ -484,4 +484,126 @@ test("a workspace that cannot be removed is reported, and the next run can start
   expect(report).toHaveBeenCalledWith("the workspace of run 1 is still there: the disk is gone");
   await start();
   expect(read(2)?.status).toBe("running");
+});
+
+describe("the pull request of a stopped run", () => {
+  /** The looks at GitHub, each of which lasts until the test ends it. */
+  let looks: { run: Run; end: (left: Left | Error) => Promise<void> }[];
+  const withLooks = () =>
+    new Engine(
+      db,
+      stages,
+      async () => ({ id: "example", features }),
+      async () => {},
+      (run) =>
+        new Promise((resolve, reject) => {
+          const end = (left: Left | Error) => {
+            if (left instanceof Error) reject(left);
+            else resolve(left);
+            return settle();
+          };
+          looks.push({ run, end });
+        }),
+    );
+  const look = () => looks.at(-1) as (typeof looks)[number];
+  const events = (id = 1) => readRun(db, id)?.events.slice(-1);
+
+  beforeEach(() => {
+    looks = [];
+    engine = withLooks();
+  });
+
+  test("is closed once no stage is at work any more, and that is noted once", async () => {
+    await start();
+    for (const kind of ["done", "done"] as const) await last().end({ kind });
+    engine.stop(1);
+    await settle();
+    expect(looks, "the stage may still open one").toEqual([]);
+    await last().end({ kind: "failed", reason: "aborted" });
+    expect(looks.map(({ run }) => run)).toMatchObject([{ id: 1, status: "stopped" }]);
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(1);
+    await look().end({ kind: "closed", number: 7 });
+    expect(events()).toMatchObject([{ kind: "closed", text: "Closed the pull request #7" }]);
+    expect(refreshes, "nothing in the project changed").toBe(0);
+
+    now += 60 * MINUTE;
+    engine.look();
+    engine = withLooks();
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(1);
+  });
+
+  test("is not looked for when no stage has sent anything", async () => {
+    await start();
+    await last().end({ kind: "done" });
+    await last().end(asked);
+    engine.stop(1);
+    await settle();
+    engine = withLooks();
+    engine.look();
+    await settle();
+    expect(looks).toEqual([]);
+  });
+
+  test("is looked for when the run was back with a fixer, and there may be none", async () => {
+    await start();
+    for (const kind of ["done", "done"] as const) await last().end({ kind });
+    await last().end({ kind: "findings", findings: ["it conflicts"] });
+    await last().end({ kind: "stuck", reason: "no luck" });
+    engine.stop(1);
+    await settle();
+    await look().end({ kind: "closed", number: null });
+    expect(events()).toMatchObject([
+      { kind: "closed", text: "There was no pull request to close" },
+    ]);
+  });
+
+  test("is tried again after a minute when GitHub does not answer, also by a new runner", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    await start();
+    for (const kind of ["done", "done"] as const) await last().end({ kind });
+    await last().end({ kind: "stuck", reason: "no luck" });
+    engine.stop(1);
+    await settle();
+    await look().end(new Error("HTTP 502"));
+    expect(report).toHaveBeenCalledWith("the pull request of run 1 is still open: HTTP 502");
+    expect(read()?.status).toBe("stopped");
+    now += MINUTE - 1;
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(1);
+    now += 1;
+    engine.look();
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(2);
+
+    // The next run does not wait for that.
+    await engine.start("example", "F1.2");
+    engine = withLooks();
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(3);
+    await look().end({ kind: "closed", number: 7 });
+    expect(events()).toMatchObject([{ kind: "closed" }]);
+    expect(read(2)?.status).toBe("running");
+  });
+
+  test("had merged: the run is merged, with what there is to say", async () => {
+    await start();
+    for (const kind of ["done", "done", "done"] as const) await last().end({ kind });
+    engine.stop(1);
+    await last().end({ kind: "failed", reason: "aborted" });
+    await look().end({ kind: "merged", reason: "a line differs" });
+    expect(read()).toMatchObject({
+      ...{ status: "merged", stop_requested: 1, reason: "a line differs" },
+    });
+    expect(kinds()?.slice(-2)).toEqual(["stopped", "merged"]);
+    engine.look();
+    await settle();
+    expect(looks).toHaveLength(1);
+  });
 });
