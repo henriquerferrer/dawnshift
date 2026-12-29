@@ -539,7 +539,6 @@ test("a response that arrives after a newer one does not replace it", async ({ a
     letOldArrive = resolve;
   });
   let old = 0;
-  let arrived = 0;
   await page.route(FUNCTIONS, async (route) => {
     // The first read of the run. Its answer is from now, and arrives later.
     const response = await route.fetch();
@@ -547,8 +546,7 @@ test("a response that arrives after a newer one does not replace it", async ({ a
       return route.fulfill({ response });
     old++;
     await held;
-    await route.fulfill({ response }).catch(() => {});
-    arrived++;
+    await route.fulfill({ response, headers: { ...response.headers(), "x-held": "1" } });
   });
   changeRun(db, id, { stage: "review" });
   await expect.poll(() => old).toBe(1);
@@ -558,9 +556,31 @@ test("a response that arrives after a newer one does not replace it", async ({ a
     (window as unknown as { sources: EventSource[] }).sources[0]?.dispatchEvent(new Event("open")),
   );
   await expect(status(page)).toContainText("checks");
+  // The page may read the run again and so hide that the old answer was shown. So this keeps all that
+  // the status says from here until the page has done its work on the old answer.
+  const said = await status(page).evaluateHandle((element) => {
+    const words: string[] = [];
+    new MutationObserver(() => words.push(element.textContent ?? "")).observe(element, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    const handled = new Promise<void>((resolve) => {
+      const { json } = Response.prototype;
+      Response.prototype.json = async function () {
+        const data = await json.call(this);
+        // What the page does with it comes in the tasks after this one, and before the next frames.
+        const later = (frames: number) =>
+          frames ? requestAnimationFrame(() => setTimeout(later, 0, frames - 1)) : resolve();
+        if (this.headers.has("x-held")) later(3);
+        return data;
+      };
+    });
+    return { words, handled };
+  });
   letOldArrive();
-  await expect.poll(() => arrived).toBe(1);
-  await page.waitForTimeout(500);
+  await said.evaluate(({ handled }) => handled);
+  expect(await said.evaluate(({ words }) => words)).toEqual([]);
   await expect(status(page)).toContainText("checks");
 });
 
