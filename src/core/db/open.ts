@@ -11,12 +11,13 @@ export type Migration = (db: Db) => void;
 export const PATIENCE = 10_000;
 
 /**
- * Opens the database, and makes it if it is not there. Brings one from an older version up to date,
- * unless `mayUpgrade` is false: then it throws.
+ * Opens the database, and makes it if it is not there. Throws when it has the other mode. `any` is
+ * for a program that goes by the mode that it finds; a new database is then a normal one. Brings one
+ * from an older version up to date, unless `mayUpgrade` is false: then it throws.
  */
 export function openDb(
   path: string,
-  mode: Mode,
+  mode: Mode | "any",
   migrations = MIGRATIONS,
   { mayUpgrade = true } = {},
 ): Db {
@@ -36,6 +37,11 @@ export function openDb(
 /** One more connection to a database that is already open. It can only read. */
 export function openReader(db: Db): Db {
   return new Database(db.name, { readonly: true, timeout: PATIENCE });
+}
+
+/** The mode that the database was created in. */
+export function modeOf(db: Db): Mode {
+  return db.prepare<[], Mode>("SELECT value FROM meta WHERE key = 'mode'").pluck().get() as Mode;
 }
 
 /** The number of migrations the database has had. */
@@ -61,7 +67,7 @@ export function write<T>(db: Db, fn: () => T): T {
 function migrate(
   db: Db,
   path: string,
-  mode: Mode,
+  mode: Mode | "any",
   migrations: readonly Migration[],
   mayUpgrade: boolean,
 ): void {
@@ -72,8 +78,8 @@ function migrate(
     );
   }
   if (from > 0) {
-    const saved = db.prepare("SELECT value FROM meta WHERE key = 'mode'").pluck().get();
-    if (saved !== mode) {
+    const saved = modeOf(db);
+    if (mode !== "any" && saved !== mode) {
       throw new Error(`${path} was created in ${saved} mode and cannot be opened in ${mode} mode`);
     }
   }
@@ -84,7 +90,8 @@ function migrate(
     );
   }
   for (const migration of migrations.slice(from)) migration(db);
-  if (from === 0) db.prepare("INSERT INTO meta VALUES ('mode', ?)").run(mode);
+  if (from === 0)
+    db.prepare("INSERT INTO meta VALUES ('mode', ?)").run(mode === "any" ? "normal" : mode);
   db.pragma(`user_version = ${migrations.length}`);
 }
 

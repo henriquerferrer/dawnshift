@@ -1,9 +1,9 @@
 // What the app asks of a request: that it was sent to this app's address, by a page of this app,
-// from a paired device.
+// from a paired device. A demo has nothing to keep from anybody, so it asks less.
 import { getCookie, getRequest } from "@tanstack/react-start/server";
-import { pairedDevice } from "../../core/devices.ts";
+import { listDevices, pairedDevice } from "../../core/devices.ts";
 import { createDataDir, readSettings } from "../../core/settings.ts";
-import { appDb } from "../db.server.ts";
+import { appDb, isDemo } from "../db.server.ts";
 import { DEVICE_COOKIE } from "./cookie.ts";
 
 let origins: readonly string[] | undefined;
@@ -21,16 +21,25 @@ function ownOrigins(): readonly string[] {
 }
 
 export function isOwnOrigin(origin: string | null): boolean {
-  return origin !== null && ownOrigins().includes(origin);
+  if (origin === null) return false;
+  // A demo has any address that led to it, and its own pages are still the only ones that may write.
+  if (isDemo()) {
+    return URL.canParse(origin) && new URL(origin).host === getRequest().headers.get("Host");
+  }
+  return ownOrigins().includes(origin);
 }
 
 /** Goes by `Host` alone: the sender can put anything in `X-Forwarded-Host`. */
 export function isOwnHost(host: string | null): boolean {
-  return ownOrigins().some((origin) => new URL(origin).host === host);
+  return isDemo() || ownOrigins().some((origin) => new URL(origin).host === host);
 }
 
-/** The number of the paired device that the current request comes from. */
+/**
+ * The number of the paired device that the current request comes from. Pairing is off in a demo: each
+ * device there counts as the one that the demo began with.
+ */
 export function requestingDevice(): number | undefined {
+  if (isDemo()) return listDevices(appDb())[0]?.id;
   const token = getCookie(DEVICE_COOKIE);
   return token ? pairedDevice(appDb(), token) : undefined;
 }

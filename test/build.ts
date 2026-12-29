@@ -10,6 +10,7 @@ export function copyProject(): string {
   for (const name of [
     "src",
     "public",
+    "agents",
     "scripts",
     "vite.config.ts",
     "package.json",
@@ -36,12 +37,17 @@ export function linkPackages(copy: string): void {
   }
 }
 
-export function build(copy: string): { status: number | null; output: string } {
+/** Lets a build in a copy read the commit, which the copy does not have. */
+export function gitEnv(): { GIT_DIR: string } {
   const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { encoding: "utf8" });
+  return { GIT_DIR: gitDir.trim() };
+}
+
+export function build(copy: string): { status: number | null; output: string } {
   const { status, stdout, stderr } = spawnSync(resolve("node_modules/.bin/vite"), ["build"], {
     cwd: copy,
     encoding: "utf8",
-    env: { ...process.env, GIT_DIR: gitDir.trim(), NODE_ENV: "production" },
+    env: { ...process.env, ...gitEnv(), NODE_ENV: "production" },
   });
   return { status, output: stdout + stderr };
 }

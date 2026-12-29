@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { MIGRATIONS } from "./migrations/index.ts";
-import { type Db, openDb, schemaVersion, write } from "./open.ts";
+import { type Db, modeOf, openDb, schemaVersion, write } from "./open.ts";
 
 let dir: string;
 let path: string;
@@ -158,4 +158,20 @@ test("write holds the lock from its start, so nobody writes between its read and
     db.prepare("INSERT INTO notes VALUES ('mine')").run();
   });
   expect(db.prepare("SELECT * FROM notes").all()).toEqual([{ body: "mine" }]);
+});
+
+test.each(["normal", "demo"] as const)(
+  "in any mode it opens a %s database, which stays so",
+  (mode) => {
+    open(path, mode);
+    expect(modeOf(open(path, "any"))).toBe(mode);
+    expect(() => openDb(path, mode === "demo" ? "normal" : "demo")).toThrow(
+      `was created in ${mode} mode`,
+    );
+  },
+);
+
+test("a new database that is opened in any mode is a normal one", () => {
+  expect(modeOf(open(path, "any"))).toBe("normal");
+  expect(() => openDb(path, "demo")).toThrow("was created in normal mode");
 });

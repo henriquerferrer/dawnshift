@@ -9,6 +9,9 @@ import { build, defineConfig, type Plugin } from "vite";
 import { createDataDir, readSettings } from "./src/core/settings.ts";
 import { version } from "./src/runner/version.ts";
 
+/** Where the build goes. A demo has one of its own, because the app may be running from the other. */
+const output = process.env.DAWNSHIFT_BUILD_DIR || join(import.meta.dirname, ".output");
+
 /** The server functions of the app, which `namedFunction` hears of during a build. */
 const serverFunctions = new Map<string, { id: string; name: string; file: string }>();
 
@@ -25,9 +28,9 @@ const listServerFunctions: Plugin = {
   name: "list-server-functions",
   buildApp: {
     order: "post",
-    async handler({ config }) {
+    async handler() {
       const list = JSON.stringify([...serverFunctions.values()], null, 2);
-      writeFileSync(join(config.root, ".output/server-functions.json"), `${list}\n`);
+      writeFileSync(join(output, "server-functions.json"), `${list}\n`);
     },
   },
 };
@@ -84,7 +87,7 @@ export default defineConfig(({ command }) => {
         // `files` replaces Start's own list, so its `*.server.*` rule is repeated here.
         importProtection: { client: { files: ["**/*.server.*", "**/src/core/db/**"] } },
       }),
-      nitro({ preset: "node-server" }),
+      nitro({ preset: "node-server", output: { dir: output } }),
       viteReact(),
       tailwindcss(),
       serviceWorker,
