@@ -450,6 +450,9 @@ test("a browser that does not tell whether it gets alerts is said, and asked aga
     }, fails);
   const retry = panel(page).getByRole("button", { name: "Retry" });
   await open(app, page);
+  // A first visit can look before its service worker is registered, and then there is nothing to ask.
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
   await expect(status(page)).toHaveText("Whether this device gets alerts could not be read.");
   await expect(panel(page)).not.toContainText("Looking whether");
   await checkLayout(page, "project");
