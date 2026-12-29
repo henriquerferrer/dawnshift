@@ -16,8 +16,11 @@ export type End = Answer | "withdrawn" | "no_reply";
 /** `slow`: the runner has the command, and has not answered in the time that is normal. */
 export type Progress = "idle" | "waiting" | "slow";
 
-/** For a button that sends a command. One is under way at a time: `send` ignores a second press. */
-export function useCommand(): {
+/**
+ * For a button that sends a command. One is under way at a time: `send` ignores a second press.
+ * With `stands` the command is never taken back, and waits for a runner that is not there.
+ */
+export function useCommand({ stands = false } = {}): {
   progress: Progress;
   /** `save` saves the command and returns its id. `onEnd` is not called on a page that was left. */
   send: (save: () => Promise<number>, onEnd: (end: End) => void | Promise<void>) => Promise<void>;
@@ -41,7 +44,7 @@ export function useCommand(): {
       setProgress("waiting");
       try {
         const slow = () => setProgress("slow");
-        const end = await follow(client, save, slow, () => here.current);
+        const end = await follow(client, save, stands, slow, () => here.current);
         if (end && here.current) await onEnd(end);
       } finally {
         busy.current = false;
@@ -55,6 +58,7 @@ export function useCommand(): {
 async function follow(
   client: QueryClient,
   save: () => Promise<number>,
+  stands: boolean,
   onSlow: () => void,
   isHere: () => boolean,
 ): Promise<End | undefined> {
@@ -63,10 +67,16 @@ async function follow(
   const id = await Promise.race([saving, pause(PATIENCE)]).catch(() => undefined);
   if (id === undefined) {
     // The owner is told that it is not known. If the reply comes after all, nothing may start.
-    saving.then((late) => settle({ data: late })).catch(() => {});
+    if (!stands) saving.then((late) => settle({ data: late })).catch(() => {});
     return "no_reply";
   }
   let answer = await answerOr(client, id, pause(PATIENCE - (Date.now() - pressed)));
+  while (!answer && stands) {
+    onSlow();
+    if (!isHere()) return undefined;
+    // Each time around, the answer is asked for again.
+    answer = await answerOr(client, id, pause(PATIENCE));
+  }
   while (!answer) {
     // On a silent connection the request may hang, so the answer is still listened for. When the
     // request fails or is given up, it is not known what it did, so it is asked again.

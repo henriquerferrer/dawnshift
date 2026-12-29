@@ -2,12 +2,13 @@
 
 import { writeFileSync } from "node:fs";
 import { signal } from "../src/core/changes.ts";
-import type { Feature, Question } from "../src/core/contract.ts";
+import type { EventKind, Feature, Question } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
 import { createPairingCode, pairDevice } from "../src/core/devices.ts";
 import { saveFeatures } from "../src/core/features.ts";
 import { projectsPath } from "../src/core/project.ts";
 import { beat, RUNNER } from "../src/core/runner-status.ts";
+import type { Run, RunEvent } from "../src/core/runs.ts";
 import { databasePath } from "../src/core/settings.ts";
 import { saveQuestion } from "../src/runner/questions.ts";
 
@@ -80,7 +81,7 @@ export const INVITES: Question = {
 /** A run that waits for an answer, saved the way the runner does it. Returns the question's id. */
 export function ask(db: Db, question: Question = INVITES): number {
   return write(db, () => {
-    const run = addRun(db, "waiting_answer");
+    const run = addRun(db, { status: "waiting_answer" });
     saveQuestion(db, run, { toolUseId: `toolu_${run}`, question });
     return db
       .prepare<[number], number>("SELECT id FROM questions WHERE run_id = ?")
@@ -91,36 +92,57 @@ export function ask(db: Db, question: Question = INVITES): number {
 
 /** A run that is stuck. Returns its id. */
 export function getStuck(db: Db, reason: string, featureId = "F2.4"): number {
-  return write(db, () => addRun(db, "stuck", reason, featureId));
+  return addRun(db, { status: "stuck", reason, feature_id: featureId });
 }
 
-/** Ends a run. */
-export function endRun(db: Db, id: number, status: "merged" | "stopped"): void {
+/** Saves a run and that it started, as the runner does. Returns its id. */
+export function addRun(db: Db, columns: Partial<Run> = {}): number {
+  const row = {
+    project_id: "caduceus",
+    feature_id: "F2.4",
+    feature_title: "Invitations can be sent again",
+    feature_body: "",
+    stage: "build",
+    status: "running",
+    started_at: Date.now(),
+    ...columns,
+  };
+  const names = Object.keys(row);
+  const sql = `INSERT INTO runs (${names}) VALUES (${names.map((name) => `@${name}`)})`;
+  return write(db, () => {
+    const id = Number(db.prepare(sql).run(row).lastInsertRowid);
+    addEvent(db, id, "started", "Started", { stage: "build", at: row.started_at });
+    return id;
+  });
+}
+
+/** Changes a run, as the runner does. */
+export function changeRun(db: Db, id: number, columns: Partial<Run>): void {
   write(db, () => {
-    db.prepare("UPDATE runs SET status = ?, reason = NULL, ended_at = ? WHERE id = ?").run(
-      status,
-      Date.now(),
-      id,
-    );
+    const changes = Object.keys(columns).map((name) => `${name} = @${name}`);
+    db.prepare(`UPDATE runs SET ${changes} WHERE id = @id`).run({ ...columns, id });
     signal(db, "run", id);
   });
 }
 
-function addRun(
+/** Ends a run. */
+export function endRun(db: Db, id: number, status: "merged" | "stopped"): void {
+  changeRun(db, id, { status, reason: null, ended_at: Date.now() });
+}
+
+export function addEvent(
   db: Db,
-  status: "waiting_answer" | "stuck",
-  reason: string | null = null,
-  featureId = "F2.4",
-): number {
-  const { lastInsertRowid } = db
-    .prepare(
-      `INSERT INTO runs
-         (project_id, feature_id, feature_title, feature_body, stage, status, reason, started_at)
-       VALUES ('caduceus', ?, 'Invitations can be sent again', '', 'build', ?, ?, ?)`,
-    )
-    .run(featureId, status, reason, Date.now());
-  signal(db, "run", Number(lastInsertRowid));
-  return Number(lastInsertRowid);
+  run: number,
+  kind: EventKind,
+  text: string,
+  { stage = "build", detail = null, at = Date.now() }: Partial<RunEvent> = {},
+): void {
+  write(db, () => {
+    db.prepare(
+      "INSERT INTO run_events (run_id, at, stage, kind, text, detail) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(run, at, stage, kind, text, detail);
+    signal(db, "run", run);
+  });
 }
 
 /** Pairs a device and returns its token, which is what its cookie holds. */

@@ -8,8 +8,14 @@ export function ScreenLoading() {
   return <Skeleton label="Loading" />;
 }
 
+type RetryProps = {
+  onRetry: () => void;
+  /** Goes behind "Retry" for a screen reader, where the screen can have another Retry. */
+  about?: string | undefined;
+};
+
 /** For the notice of a failed read. */
-export function Retry({ onRetry }: { onRetry: () => void }) {
+export function Retry({ onRetry, about }: RetryProps) {
   return (
     <Button
       onClick={({ currentTarget }) => {
@@ -19,6 +25,7 @@ export function Retry({ onRetry }: { onRetry: () => void }) {
       }}
     >
       Retry
+      {about && <span className="sr-only"> {about}</span>}
     </Button>
   );
 }

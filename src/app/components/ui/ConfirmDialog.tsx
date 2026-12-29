@@ -11,13 +11,22 @@ type Props = {
   /** The words on the button that confirms: the action itself, not "OK". */
   confirm: string;
   onConfirm: () => void;
+  /** What was confirmed is under way: the button that opens the dialog ignores presses. */
+  busy?: boolean;
 };
 
 /**
  * A button that asks before it acts. The two are one control because Safari does not focus a button
  * that is tapped: without the opener at hand, focus would have nowhere to return to.
  */
-export function ConfirmDialog({ opener, title, children, confirm, onConfirm }: Props) {
+export function ConfirmDialog({
+  opener,
+  title,
+  children,
+  confirm,
+  onConfirm,
+  busy = false,
+}: Props) {
   const id = useId();
   const openerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -48,7 +57,7 @@ export function ConfirmDialog({ opener, title, children, confirm, onConfirm }: P
 
   return (
     <>
-      <Button ref={openerRef} aria-haspopup="dialog" onClick={open}>
+      <Button ref={openerRef} aria-haspopup="dialog" busy={busy} onClick={open}>
         {opener}
       </Button>
       <dialog

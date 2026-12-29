@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
-import { addProject, pairedDevice } from "../e2e/seed.ts";
+import { addProject, addRun, pairedDevice } from "../e2e/seed.ts";
 import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
 import { sendCommand } from "../src/core/commands.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
@@ -62,6 +62,7 @@ test("no server function that answers a GET writes", async () => {
   addProject(app.dataDir);
   const data: Record<string, string | number> = {
     getProject: "caduceus",
+    getRun: addRun(db, { status: "stopped", ended_at: 1 }),
     getAnswer: sendCommand(db, "refresh"),
   };
   const answers = new Map<string, string>();
@@ -80,7 +81,7 @@ test("no server function that answers a GET writes", async () => {
   expect(answers.get("answerQuestion")).toBe("wants a POST");
   expect(answers.get("undoAnswer")).toBe("wants a POST");
   for (const name of Object.keys(data)) expect(answers.get(name), name).toBe("ran");
-  for (const name of ["startRun", "refreshFeatures", "settle"]) {
+  for (const name of ["startRun", "refreshFeatures", "stopRun", "retryRun", "settle"]) {
     expect(answers.get(name), name).toBe("wants a POST");
   }
 });

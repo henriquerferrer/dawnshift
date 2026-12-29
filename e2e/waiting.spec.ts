@@ -497,8 +497,9 @@ test("Waiting opened again waits for its list, and cannot fail once it is there"
 }) => {
   ask(db);
   await open(app, page);
+  // It leads on to the run that asked.
   await page.getByRole("link", { name: "Runs" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Runs");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Run");
   let fail = () => {};
   const held = new Promise<void>((resolve) => {
     fail = resolve;
