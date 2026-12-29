@@ -101,8 +101,11 @@ export class Alerts {
     try {
       const { endpoint, keys } = to;
       const result = await this.#send({ endpoint, keys }, alert);
-      if (result === "gone") removeSubscription(this.#db, to.id, endpoint);
-      return undefined;
+      if (result === "sent") return undefined;
+      removeSubscription(this.#db, to.id, endpoint);
+      // It is there still when the device got a new address in the meantime.
+      const moved = subscriptions(this.#db).some(({ id }) => id === to.id);
+      return moved ? "its address has changed" : undefined;
     } catch (error) {
       return (error as Error).message;
     }

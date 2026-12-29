@@ -416,6 +416,31 @@ test("a slow push service gets one request for an alert, and does not hold up an
   expect(waiting()).toBe(0);
 });
 
+test("an alert that finds its address gone goes to the new one that the device has by then", async () => {
+  const phone = listDevices(db)[0]?.id as number;
+  const move = (name: string) =>
+    saveSubscription(db, phone, {
+      endpoint: `https://web.push.apple.com/${name}`,
+      keys: { p256dh: "p", auth: "a" },
+    });
+  answers = (to) => {
+    if (to !== "phone") return "sent";
+    // The owner turns alerts on again while the request is under way.
+    move("phone-2");
+    return "gone";
+  };
+  await start();
+  await end(stuck);
+  expect(sent).toEqual([]);
+  now += MINUTE;
+  await look();
+  expect(sent.map(({ to }) => to)).toEqual(["phone-2"]);
+  expect(waiting()).toBe(0);
+
+  move("phone");
+  await expect(alerts.sendTest()).rejects.toThrow("phone did not get it: its address has changed");
+});
+
 test("a test alert goes to each device, and what went wrong is named", async () => {
   addDevice("laptop");
   expect(await alerts.sendTest()).toEqual({ sent: 2 });

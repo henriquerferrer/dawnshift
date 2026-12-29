@@ -4,7 +4,12 @@
 import { createECDH } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import { pagesOf } from "../src/app/route-data.ts";
-import { savePublicKey, saveSubscription, subscriptions } from "../src/core/alerts.ts";
+import {
+  removeSubscriptionOf,
+  savePublicKey,
+  saveSubscription,
+  subscriptions,
+} from "../src/core/alerts.ts";
 import { answerCommand, claimCommand } from "../src/core/commands.ts";
 import type { Alert, CommandAnswer } from "../src/core/contract.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
@@ -36,6 +41,7 @@ const button = (page: Page, name: string) => panel(page).getByRole("button", { n
 const turnOn = (page: Page) => button(page, "Turn on alerts");
 const sendTest = (page: Page) => button(page, "Send a test alert");
 const turnOff = (page: Page) => button(page, "Turn off");
+const status = (page: Page) => panel(page).getByRole("status");
 const focused = (page: Page) => page.locator(":focus");
 
 type StandIn = { permission: string; answer: NotificationPermission };
@@ -97,6 +103,13 @@ async function open(app: App, page: Page, address = "/projects/caduceus"): Promi
   await page.goto(app.url + address);
   await page.waitForLoadState("networkidle");
 }
+
+/** The owner changes the permission in the settings of the browser, and comes back to the page. */
+const setInSettings = (page: Page, permission: string) =>
+  page.evaluate((permission) => {
+    Object.assign((window as unknown as { standIn: StandIn }).standIn, { permission });
+    window.dispatchEvent(new Event("focus"));
+  }, permission);
 
 /** Answers the next command as the runner would. */
 async function answerNext(db: Db, answer: CommandAnswer): Promise<void> {
@@ -191,11 +204,11 @@ test("the service worker shows an alert, and a tap opens its address", async ({
     url: "/runs/1",
     tag: "alert-7",
   };
-  const deliver = async () =>
+  const deliver = async (what: Alert) =>
     session.send("ServiceWorker.deliverPushMessage", {
       origin: app.url,
       registrationId: await registered,
-      data: JSON.stringify(alert),
+      data: JSON.stringify(what),
     });
   const shown = () =>
     page.evaluate(async () => {
@@ -203,13 +216,12 @@ test("the service worker shows an alert, and a tap opens its address", async ({
       const found = await getNotifications.call(await navigator.serviceWorker.ready);
       return found.map(({ title, body, tag }) => ({ title, body, tag }));
     });
-  await deliver();
+  await deliver(alert);
   const { url: _url, ...words } = alert;
   await expect.poll(shown).toEqual([words]);
-  // One that was sent twice is there once.
-  await deliver();
-  await page.waitForTimeout(500);
-  expect(await shown()).toEqual([words]);
+  // One that was sent twice is there once. Its other words tell that the second has arrived.
+  await deliver({ ...alert, body: "The second" });
+  await expect.poll(shown).toEqual([{ ...words, body: "The second" }]);
 
   const opened = await worker.evaluate(async () => {
     const scope = globalThis as unknown as {
@@ -311,11 +323,13 @@ test("a subscription that the runner removed shows as off, without a reload", as
   await standIn(page);
   await open(app, page);
   await turnOn(page).click();
+  await expect(status(page)).toHaveText("Alerts are on.");
   await sendTest(page).focus();
   // New keys, as with a new data folder, do away with the old subscriptions.
   const other = createECDH("prime256v1").generateKeys("base64url");
   savePublicKey(db, other);
   await expect(turnOn(page)).toBeFocused();
+  await expect(status(page)).toBeEmpty();
   // The browser still has the one from before, which would be in the way.
   await turnOn(page).press("Enter");
   await expect(sendTest(page)).toBeVisible();
@@ -329,16 +343,130 @@ test("blocked alerts say so, until the owner allows them", async ({ app, db, pag
   await open(app, page);
   await turnOn(page).press("Enter");
   await expect(panel(page)).toContainText("Alerts from Dawnshift are blocked on this device.");
+  await expect(status(page)).toHaveText("Alerts were blocked, so they are still off.");
   await expect(panel(page).getByRole("button")).toHaveCount(0);
   await expect(focused(page)).toBeVisible();
   await checkLayout(page, "project");
   expect(subscriptions(db)).toEqual([]);
 
-  // In the settings of the browser, from where they come back to the page.
-  await page.evaluate(() => {
-    Object.assign((window as unknown as { standIn: StandIn }).standIn, { permission: "default" });
-    window.dispatchEvent(new Event("focus"));
+  await setInSettings(page, "default");
+  await expect(turnOn(page)).toBeVisible();
+  await expect(status(page)).toBeEmpty();
+});
+
+test("alerts that are blocked after they were turned on are not said to be on", async ({
+  app,
+  db,
+  page,
+}) => {
+  savePublicKey(db, KEY);
+  await standIn(page);
+  await open(app, page);
+  await turnOn(page).click();
+  await expect(status(page)).toHaveText("Alerts are on.");
+  await setInSettings(page, "denied");
+  await expect(panel(page)).toContainText("Alerts from Dawnshift are blocked on this device.");
+  await expect(status(page)).toBeEmpty();
+  // What was said before is not news when they are allowed again.
+  await setInSettings(page, "granted");
+  await expect(sendTest(page)).toBeVisible();
+  await expect(status(page)).toBeEmpty();
+});
+
+test("the result of a test does not take the place of what a later press did", async ({
+  app,
+  db,
+  page,
+}) => {
+  savePublicKey(db, KEY);
+  await standIn(page);
+  await open(app, page);
+  await turnOn(page).click();
+  await sendTest(page).click();
+  await turnOff(page).click();
+  await expect(status(page)).toHaveText("Alerts are off.");
+  await turnOn(page).click();
+  await expect(status(page)).toHaveText("Alerts are on.");
+  await expect(button(page, "Sending")).toBeVisible();
+  await answerNext(db, { ok: false, reason: "the late answer" });
+  // The button is back when the page has the answer.
+  await expect(sendTest(page)).toBeVisible();
+  await expect(status(page)).toHaveText("Alerts are on.");
+});
+
+test("a test that finds this device's own subscription gone says so", async ({ app, db, page }) => {
+  savePublicKey(db, KEY);
+  await standIn(page);
+  await open(app, page);
+  await turnOn(page).click();
+  await sendTest(page).click();
+  await expect(button(page, "Sending")).toBeVisible();
+  removeSubscriptionOf(db, listDevices(db)[0]?.id as number);
+  await expect(turnOn(page)).toBeVisible();
+  const reason = "iPhone does not get alerts any more, so turn them on there again";
+  await answerNext(db, { ok: false, reason });
+  await expect(status(page)).toHaveText(`The test did not work: ${reason}`);
+  await expect(turnOn(page)).toBeVisible();
+});
+
+test("alerts that were saved although the reply was lost show as on, without an error", async ({
+  app,
+  db,
+  page,
+}) => {
+  savePublicKey(db, KEY);
+  await standIn(page);
+  await open(app, page);
+  await page.route("**/_serverFn/**", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fetch();
+    await route.abort();
   });
+  await turnOn(page).click();
+  await expect(sendTest(page)).toBeEnabled();
+  await expect(panel(page)).toContainText("This device gets an alert when");
+  await expect(status(page)).toBeEmpty();
+  expect(subscriptions(db)).toHaveLength(1);
+});
+
+test("a browser that does not tell whether it gets alerts is said, and asked again on Retry", async ({
+  app,
+  db,
+  page,
+}) => {
+  savePublicKey(db, KEY);
+  await standIn(page);
+  await page.addInitScript(() => {
+    const { getSubscription } = PushManager.prototype;
+    Object.assign(window, { fails: true });
+    PushManager.prototype.getSubscription = async function () {
+      if ((window as unknown as { fails: boolean }).fails) throw new Error("no push service");
+      return getSubscription.call(this);
+    };
+  });
+  const setFails = (fails: boolean) =>
+    page.evaluate((fails) => {
+      Object.assign(window, { fails });
+    }, fails);
+  const retry = panel(page).getByRole("button", { name: "Retry" });
+  await open(app, page);
+  await expect(status(page)).toHaveText("Whether this device gets alerts could not be read.");
+  await expect(panel(page)).not.toContainText("Looking whether");
+  await checkLayout(page, "project");
+  await setFails(false);
+  await retry.press("Enter");
+  await expect(turnOn(page)).toBeVisible();
+  await expect(focused(page)).toBeVisible();
+  await expect(status(page)).toBeEmpty();
+
+  // It fails again while the owner turns alerts on. What went wrong is said all the same.
+  await setFails(true);
+  await turnOn(page).press("Enter");
+  await expect(status(page)).toHaveText("This browser could not set up alerts: no push service");
+  await expect(retry).toBeFocused();
+  await checkLayout(page, "project");
+  await setFails(false);
+  await retry.press("Enter");
   await expect(turnOn(page)).toBeVisible();
 });
 
