@@ -6,7 +6,13 @@ import { type Db, write } from "../../core/db/open.ts";
 import { openRun, type Run, type RunEvent, readRun } from "../../core/runs.ts";
 import type { Answer } from "../agents/ask-hook.ts";
 import type { Fresh } from "../projects/refresh.ts";
-import { closeQuestion, latestAnswer, saveQuestion, sendAnswer } from "../questions.ts";
+import {
+  closeQuestion,
+  latestAnswer,
+  saveQuestion,
+  sendAnswer,
+  sentAnswers,
+} from "../questions.ts";
 import {
   type Change,
   type NewEvent,
@@ -46,6 +52,8 @@ export type Context = {
    * it, because the one before may have ended with the agent not told yet.
    */
   answer(): Answer | undefined;
+  /** What the owner has answered in this run, in any of its stages, oldest first. */
+  answers(): { question: string; answer: string }[];
 };
 
 /**
@@ -201,6 +209,7 @@ export class Engine {
       },
       events: () => readRun(this.#db, id)?.events ?? [],
       answer: () => latestAnswer(this.#db, run),
+      answers: () => sentAnswers(this.#db, id),
     };
   }
 

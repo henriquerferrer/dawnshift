@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -15,7 +15,7 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gitIn, put } from "../projects/fixture.ts";
-import { type Inside, SIZE_LIMIT, sendIn, takeOut } from "./commits.ts";
+import { type Inside, SIZE_LIMIT, sendIn, takeOut, uncommitted } from "./commits.ts";
 import { aRun, merged, stopped, WorkFixture } from "./fixture.ts";
 import { createReview, createWorkspace, keptBundle, removeWorkspace } from "./folders.ts";
 
@@ -135,6 +135,16 @@ test("a commit that Dawnshift added to the run's branch reaches the builder", as
   expect(await send()).toBe(added);
   expect(gitIn(repo, "rev-parse", "HEAD")).toBe(added);
   expect(gitIn(repo, "status", "--short")).toBe("?? new.txt");
+});
+
+test("what the builder has not committed is told, though its settings hide it", async () => {
+  await send();
+  const left = () => uncommitted(aRun(), fixture.inside);
+  expect(await left()).toEqual([]);
+  gitIn(repo, "config", "status.showUntrackedFiles", "no");
+  put(repo, { "README.md": "changed\n", "new/a.txt": "one\n", "new/b.txt": "two\n" });
+  expect(await left()).toEqual([" M README.md", "?? new/a.txt", "?? new/b.txt"]);
+  await expect(uncommitted(aRun(), () => spawn("false"))).rejects.toThrow("git in the workspace");
 });
 
 test("a first checkout that was cut short is done again", async () => {

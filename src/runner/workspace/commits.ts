@@ -31,7 +31,10 @@ git fetch --quiet --no-tags ../../in/run.bundle '+refs/heads/*:refs/remotes/orig
 sent="refs/remotes/origin/$1"
 if ! git rev-parse --quiet --verify HEAD >/dev/null && ! git show-ref --quiet --verify "refs/heads/$1"; then
   git checkout --quiet --force --no-track -B "$1" "$sent"
-elif ! git merge-base --is-ancestor "$sent" "refs/heads/$1"; then
+# With other commits than those sent, takeOut says that history was rewritten.
+elif ! git show-ref --quiet --verify "refs/heads/$1" ||
+  { ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
+    git merge-base --is-ancestor "refs/heads/$1" "$sent"; }; then
   git checkout --quiet "$1"
   git merge --quiet --ff-only "$sent"
 fi`;
@@ -46,6 +49,14 @@ export GIT_NO_REPLACE_OBJECTS=1
 rm -rf ../out/run.bundle ../out/run.bundle.lock
 cd repo
 exec git bundle create --quiet ../../out/run.bundle "refs/heads/$1"`;
+
+const STATUS = `
+export GIT_NO_REPLACE_OBJECTS=1
+cd repo &&
+exec git status --porcelain --untracked-files=all --ignore-submodules=none`;
+
+/** What the agent's side handed over cannot be taken. Its message says why. */
+export class Refused extends Error {}
 
 /**
  * Sends the run's branch and the default branch, as they are now, to `build` or to a new
@@ -79,11 +90,19 @@ export async function sendIn(
   return sent;
 }
 
+/**
+ * Where a commit last met the default branch, as that was last fetched. Mostly that is one commit.
+ * Belongs in a turn.
+ */
+export async function lastMet(project: Project, commit: string): Promise<string[]> {
+  const main = `refs/remotes/origin/${project.defaultBranch}`;
+  const { stdout } = await runIn(project, "git", ["merge-base", "--all", main, commit]);
+  return stdout.split("\n").filter(Boolean);
+}
+
 /** Writes each line that the commit changes since it last met the default branch. */
 async function writeDiff(project: Project, commit: string, path: string): Promise<void> {
-  const main = `refs/heads/${project.defaultBranch}`;
-  const { stdout } = await runIn(project, "git", ["merge-base", "--all", main, commit]);
-  const [met, ...others] = stdout.split("\n").filter(Boolean);
+  const [met, ...others] = await lastMet(project, commit);
   if (!met || others.length > 0) {
     const places = met ? others.length + 1 : 0;
     throw new Error(
@@ -122,6 +141,14 @@ export async function takeOut(dir: string, run: Run, inside: Inside): Promise<st
       rmSync(folder, { recursive: true, force: true });
     }
   });
+}
+
+/**
+ * What is not committed in `build`: a line for each file, as git in the agent's container tells it.
+ * With very many files, only the first of them.
+ */
+export async function uncommitted(run: Run, inside: Inside): Promise<string[]> {
+  return (await runInside(inside, run, "build", STATUS)).split("\n").filter(Boolean);
 }
 
 /** Copies a file that an agent may have replaced by anything, and may still be changing. */
@@ -199,11 +226,11 @@ async function fetch(project: Project, from: string, ref: string): Promise<void>
   if (status !== 0) throw new Error(`git fetch: ${stderr.trim()}`);
 }
 
-const refused = (reason: string) => new Error(`the agent's bundle was refused: ${reason}`);
+const refused = (reason: string) => new Refused(`the agent's bundle was refused: ${reason}`);
 const tooLarge = () => refused(`it is larger than ${SIZE_LIMIT} bytes`);
 
-/** The commit of a branch in Dawnshift's own checkout, or an empty text. */
-async function commitOf(project: Project, branch: string): Promise<string> {
+/** The commit of a branch in Dawnshift's own checkout, or an empty text. Belongs in a turn. */
+export async function commitOf(project: Project, branch: string): Promise<string> {
   const found = await git(
     project,
     "for-each-ref",
@@ -213,14 +240,17 @@ async function commitOf(project: Project, branch: string): Promise<string> {
   return found.trim();
 }
 
-/** Runs one of the scripts above. Rejects when it fails, with the end of what it said. */
-function runInside(inside: Inside, run: Run, folder: string, script: string): Promise<void> {
+/** Runs one of the scripts above, and returns the start of what it prints. Rejects when it fails. */
+function runInside(inside: Inside, run: Run, folder: string, script: string): Promise<string> {
   return new Promise((done, fail) => {
     const child = inside(run, { folder, args: ["sh", "-c", script, "sh", branchOf(run)] });
     // Nothing is said to it, and a program that listens would otherwise wait.
     child.stdin?.end();
+    let out = "";
     let said = "";
-    child.stdout?.resume();
+    child.stdout?.setEncoding("utf8").on("data", (text: string) => {
+      if (out.length < 10_000) out += text;
+    });
     child.stderr?.setEncoding("utf8").on("data", (text: string) => {
       said = (said + text).slice(-2000);
     });
@@ -234,7 +264,7 @@ function runInside(inside: Inside, run: Run, folder: string, script: string): Pr
     });
     child.on("close", (status, signal) => {
       clearTimeout(timer);
-      if (status === 0) return done();
+      if (status === 0) return done(out);
       fail(new Error(`git in the workspace: ${said.trim() || `ended with ${status ?? signal}`}`));
     });
   });

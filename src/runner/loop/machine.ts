@@ -9,7 +9,7 @@ export type Dismissal = { finding: string; reason: string };
 export type Outcome =
   | { kind: "done"; dismissed?: readonly Dismissal[] }
   | { kind: "findings"; findings: readonly [string, ...string[]] }
-  | { kind: "nothing_to_fix"; reason: string }
+  | { kind: "nothing_to_fix"; reason: string; dismissed?: readonly Dismissal[] }
   /** `toolUseId`: the agent's call that waits for the answer. */
   | { kind: "asked"; toolUseId: string; question: Question }
   /** `resumeAt`: when the plan can be used again, or null when Claude did not say. */
@@ -87,12 +87,7 @@ export function next(
     case "done":
       return {
         run: there,
-        events: [
-          ...(outcome.dismissed ?? []).map(({ finding, reason }) =>
-            event("dismissed", finding, reason),
-          ),
-          event("done", DONE[run.stage]),
-        ],
+        events: [...dismissals(outcome), event("done", DONE[run.stage])],
       };
     case "findings": {
       const findings = outcome.findings.join("\n");
@@ -107,6 +102,7 @@ export function next(
       return {
         run: there,
         events: [
+          ...dismissals(outcome),
           event("nothing_to_fix", "Nothing to fix, so the check runs again", outcome.reason),
         ],
       };
@@ -225,6 +221,9 @@ function findingsText(stage: Stage, count: number): string {
     return `The review found ${count === 1 ? "a problem" : `${count} problems`}`;
   return "A check failed";
 }
+
+const dismissals = ({ dismissed = [] }: { dismissed?: readonly Dismissal[] }): NewEvent[] =>
+  dismissed.map(({ finding, reason }) => event("dismissed", finding, reason));
 
 function event(kind: EventKind, text: string, detail: string | null = null): NewEvent {
   return { kind, text, detail };

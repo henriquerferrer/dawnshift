@@ -262,7 +262,7 @@ test("Dawnshift's own runner starts nothing without a container that is closed",
   expect(readRun(db, 1)).toBeUndefined();
 }, 120_000);
 
-test("Dawnshift's own runner takes the commands, and says that it cannot build yet", async () => {
+test("Dawnshift's own runner takes the commands, and begins to build in a container", async () => {
   await buildImage();
   writeFileSync(join(fixture.dir, "claude-token"), "made-up");
   runner = spawn(process.execPath, [resolve("src/runner/main.ts")], {
@@ -270,12 +270,19 @@ test("Dawnshift's own runner takes the commands, and says that it cannot build y
     stdio: "ignore",
   });
   expect(await command("start", start("F1.1"))).toEqual({ ok: true, result: { id: 1 } });
-  await statusIs("stuck");
-  expect(readRun(db, 1)?.run.reason).toBe("this version of Dawnshift has no build stage yet");
-  expect(await command("retry", { id: 1 })).toEqual({ ok: true, result: null });
+  const texts = () => readRun(db, 1)?.events.map(({ text }) => text);
+  // By then the project is in the run's clone, which git in a container has made.
+  await expect
+    .poll(texts, { timeout: PATIENCE })
+    .toEqual(["Started", "A builder starts on the feature"]);
+  const workspace = readRun(db, 1)?.run.workspace ?? "";
+  expect(existsSync(join(workspace, "build/repo/roadmap/F1.1.md"))).toBe(true);
+  expect(await command("retry", { id: 1 })).toMatchObject({ ok: false });
   expect(await command("stop", { id: 1 })).toEqual({ ok: true, result: null });
   expect(status()).toBe("stopped");
   expect(await command("stop", { id: "1" })).toMatchObject({ ok: false });
+  // Goes last, after the run's containers.
+  await expect.poll(() => existsSync(workspace), { timeout: PATIENCE }).toBe(false);
 }, 900_000);
 
 test("the workspace of a run that ended goes, also when the runner was killed first; an open run's stays", async () => {

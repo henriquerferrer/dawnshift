@@ -6,10 +6,15 @@ import { type CommandAnswer, RunId, StartRun } from "../core/contract.ts";
 import { type Db, openDb } from "../core/db/open.ts";
 import { beat } from "../core/runner-status.ts";
 import { createDataDir, databasePath } from "../core/settings.ts";
-import { checkBeforeStart } from "./container/check.ts";
-import { closeGate, removeLeftovers } from "./container/container.ts";
+import { ClaudeRunner } from "./agents/runner.ts";
+import { checkBeforeStart, checkContainer } from "./container/check.ts";
+import { closeGate, inContainer, removeLeftovers } from "./container/container.ts";
 import { Engine, type StageRunner, type Stages } from "./loop/engine.ts";
 import { keepFresh, refresh } from "./projects/refresh.ts";
+import { buildStage } from "./stages/build.ts";
+import { fixStage } from "./stages/fix.ts";
+import { reviewStage } from "./stages/review.ts";
+import type { Parts } from "./stages/work.ts";
 import { version } from "./version.ts";
 import { removeEnded, removeWorkspace } from "./workspace/folders.ts";
 
@@ -121,7 +126,7 @@ export function startLoop(dir: string, stages: Stages, check = checkBeforeStart)
 
 const complain = (error: Error) => console.error(error.message);
 
-/** Stands in for the stages until F1.12 and F1.13 bring them. */
+/** Stands in for the stages until F1.13 brings them. */
 const missing: StageRunner = async ({ stage }) => ({
   kind: "stuck",
   reason: `this version of Dawnshift has no ${stage} stage yet`,
@@ -129,10 +134,17 @@ const missing: StageRunner = async ({ stage }) => ({
 
 if (import.meta.main) {
   try {
-    startLoop(createDataDir(), {
-      build: missing,
-      review: missing,
-      fix: missing,
+    const dir = createDataDir();
+    const parts: Parts = {
+      dir,
+      agents: new ClaudeRunner(dir),
+      check: (run, role, folder) => checkContainer(dir, run, role, folder),
+      inside: (run, role, command) => inContainer(dir, run, role, command),
+    };
+    startLoop(dir, {
+      build: buildStage(parts),
+      review: reviewStage(parts),
+      fix: fixStage(parts),
       publish: missing,
       checks: missing,
       merge: missing,

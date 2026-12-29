@@ -145,7 +145,7 @@ async function notesIn(project: Project, commit: string): Promise<string[]> {
 }
 
 /** The same text for names that are one file on a Mac's disk, such as with an old long s. */
-function asOnDisk(name: string): string {
+export function asOnDisk(name: string): string {
   const visible = name.normalize("NFC").replace(/\p{Default_Ignorable_Code_Point}/gu, "");
   return visible.toUpperCase().toLowerCase();
 }

@@ -81,7 +81,7 @@ async function readItems(project: Project, dir: string): Promise<Item[]> {
  * be missing from the reasons. So a header without an end goes on to the end of the file, and the
  * first of two equal keys counts.
  */
-function header(text: string): Map<string, string> {
+export function header(text: string): Map<string, string> {
   const keys = new Map<string, string>();
   // Some versions of awk drop a zero byte, and others end the line there.
   const [first, ...lines] = text
