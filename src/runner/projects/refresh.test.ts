@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { clock } from "../../core/clock.ts";
 import { readAnswer, sendCommand } from "../../core/commands.ts";
 import { type Db, openDb } from "../../core/db/open.ts";
 import { readFeatures } from "../../core/features.ts";
@@ -65,6 +66,17 @@ test("a refresh signals when the list changes, and when it fails, fails otherwis
   expect(signals().get(), "it works again").toBe(5);
   expect(readFeatures(db, "example")?.reason).toBeNull();
 }, 60_000);
+
+test("a list is as old as the start of its read, which may miss what came later", async () => {
+  fixture.commit(item("F1.1"));
+  let now = 1000;
+  const spy = vi.spyOn(clock, "now").mockImplementation(() => now);
+  const reading = refresh(db, fixture.dir);
+  now = 2000;
+  await reading;
+  spy.mockRestore();
+  expect(readFeatures(db, "example")?.readAt).toBe(1000);
+});
 
 test("reads the list at once and then every 10 minutes", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

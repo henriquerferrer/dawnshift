@@ -1,4 +1,4 @@
-// A runner for run.spec.ts: the real one, but for its stages, which work until they are stopped.
+// The real runner, but for its stages, which work until they are stopped.
 import { Stage } from "../src/core/contract.ts";
 import { createDataDir } from "../src/core/settings.ts";
 import type { StageRunner, Stages } from "../src/runner/loop/engine.ts";

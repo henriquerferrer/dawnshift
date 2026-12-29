@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
+import { projectsPath } from "./project.ts";
 
 /** What is needed here of `projects.json`. The runner reads the whole entry. */
 const Entry = z.tuple([z.object({ id: z.string(), repo: z.string() })]);
@@ -16,7 +16,7 @@ const ON_GITHUB =
 export function pullRequestsOf(dir: string, projectId: string): string | null {
   let entry: z.infer<typeof Entry>[0];
   try {
-    [entry] = Entry.parse(JSON.parse(readFileSync(join(dir, "projects.json"), "utf8")));
+    [entry] = Entry.parse(JSON.parse(readFileSync(projectsPath(dir), "utf8")));
   } catch {
     return null;
   }

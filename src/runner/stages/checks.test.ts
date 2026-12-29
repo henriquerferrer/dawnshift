@@ -186,14 +186,15 @@ describe("a failed check with nothing to fix", () => {
       github.afterRerun = { status: "in_progress", conclusion: null };
     });
     await fixture.engine.start("example", "F1.1");
-    const reruns = () => fixture.asked("run", "rerun").length;
-    await expect.poll(reruns, { timeout: 60_000 }).toBe(1);
+    // Not when it is asked: GitHub would then save its answer over what is changed below.
+    const attempt = () => fixture.github.runs[0]?.run_attempt;
+    await expect.poll(attempt, { timeout: 60_000 }).toBe(2);
     fixture.restart();
     fixture.onGitHub((github) => {
       Object.assign(github.runs[0] ?? {}, { status: "completed", conclusion: "success" });
     });
     await fixture.reaches("merged");
-    expect(reruns()).toBe(1);
+    expect(fixture.asked("run", "rerun")).toHaveLength(1);
   });
 });
 

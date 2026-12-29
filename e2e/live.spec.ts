@@ -13,7 +13,7 @@ import { type App, test as base } from "./app.ts";
 import { runnerAnswers, runnerIsSilent } from "./seed.ts";
 
 const test = base.extend<{ db: Db }>({
-  /** The app's database, for doing what the runner does, and sending commands: no screen does yet. */
+  /** The app's database, for doing what the runner does, and for sending a command that it refuses. */
   db: async ({ app }, use) => {
     const db = openDb(join(app.dataDir, "dawnshift.db"), "normal");
     await use(db);

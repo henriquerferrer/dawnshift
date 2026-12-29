@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { App, freePort } from "../e2e/app.ts";
-import { addRun, pairedDevice } from "../e2e/seed.ts";
+import { addProject, addRun, pairedDevice } from "../e2e/seed.ts";
 import { DEVICE_COOKIE } from "../src/app/auth/cookie.ts";
 import { sendCommand } from "../src/core/commands.ts";
 import { type Db, openDb, write } from "../src/core/db/open.ts";
@@ -59,7 +59,9 @@ const dataVersion = () => db.pragma("data_version", { simple: true });
 
 test("no server function that answers a GET writes", async () => {
   const cookie = { Cookie: `${DEVICE_COOKIE}=${pairedDevice(app.dataDir)}` };
-  const data: Record<string, number> = {
+  addProject(app.dataDir);
+  const data: Record<string, string | number> = {
+    getProject: "caduceus",
     getRun: addRun(db, { status: "stopped", ended_at: 1 }),
     getAnswer: sendCommand(db, "refresh"),
   };
@@ -79,7 +81,7 @@ test("no server function that answers a GET writes", async () => {
   expect(answers.get("answerQuestion")).toBe("wants a POST");
   expect(answers.get("undoAnswer")).toBe("wants a POST");
   for (const name of Object.keys(data)) expect(answers.get(name), name).toBe("ran");
-  for (const name of ["stopRun", "retryRun", "settle"]) {
+  for (const name of ["startRun", "refreshFeatures", "stopRun", "retryRun", "settle"]) {
     expect(answers.get(name), name).toBe("wants a POST");
   }
 });

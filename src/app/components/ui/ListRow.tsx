@@ -15,17 +15,20 @@ type Props = {
       href?: string;
       onClick?: MouseEventHandler<HTMLElement>;
       expanded?: never;
+      children?: never;
     }
   | {
       href?: never;
       onClick: MouseEventHandler<HTMLElement>;
       /** For a row that opens in place, which has to be a button: whether it is open. */
       expanded: boolean;
+      /** What it shows below itself while it is open. */
+      children?: ReactNode;
     }
 );
 
 /** One row of a `<ul>`. It is a link with `href`, a button with only `onClick`, else plain. */
-export function ListRow({ title, detail, icon, end, href, onClick, expanded }: Props) {
+export function ListRow({ title, detail, icon, end, href, onClick, expanded, children }: Props) {
   const pressable = href !== undefined || onClick !== undefined;
   const Row = href !== undefined ? "a" : pressable ? "button" : "div";
   const chevron =
@@ -55,6 +58,7 @@ export function ListRow({ title, detail, icon, end, href, onClick, expanded }: P
           </span>
         )}
       </Row>
+      {expanded && children}
     </li>
   );
 }

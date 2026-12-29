@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { signal } from "../../core/changes.ts";
 import { clock } from "../../core/clock.ts";
-import type { Stage } from "../../core/contract.ts";
+import type { Stage, Unfit } from "../../core/contract.ts";
 import { type Db, write } from "../../core/db/open.ts";
 import { openRun, type Run, type RunEvent, readRun } from "../../core/runs.ts";
 import type { Answer } from "../agents/ask-hook.ts";
@@ -67,6 +67,16 @@ export type Stages = Readonly<Record<Stage, StageRunner>>;
 /** What became of the pull request of a stopped run. `number` is null when there was none. */
 export type Left = { kind: "merged"; reason?: string } | { kind: "closed"; number: number | null };
 
+/** Thrown by `start` when it is the feature itself that cannot be started. */
+export class UnfitFeature extends Error {
+  readonly feature: Unfit;
+
+  constructor(feature: Unfit, message: string) {
+    super(message);
+    this.feature = feature;
+  }
+}
+
 const MINUTE = 60_000;
 
 /**
@@ -117,9 +127,11 @@ export class Engine {
     } while (ends !== this.#ends);
     if (project.id !== projectId) throw new Error(`there is no project ${projectId}`);
     const feature = project.features.find(({ id }) => id === featureId);
-    if (!feature) throw new Error(`${projectId} has no feature ${featureId}`);
-    if (feature.group === "done") throw new Error(`${featureId} is done already`);
-    if (feature.group !== "ready") throw new Error(`${featureId} is not ready: ${feature.reason}`);
+    if (!feature) throw new UnfitFeature("missing", `${projectId} has no feature ${featureId}`);
+    if (feature.group === "done") throw new UnfitFeature("done", `${featureId} is done already`);
+    if (feature.group !== "ready") {
+      throw new UnfitFeature("not_ready", `${featureId} is not ready: ${feature.reason}`);
+    }
 
     const id = write(this.#db, () => {
       this.#refuseWhileOpen();

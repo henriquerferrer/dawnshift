@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clock } from "./clock.ts";
 import type { Feature } from "./contract.ts";
-import { type Db, openDb } from "./db/open.ts";
+import { type Db, openDb, write } from "./db/open.ts";
 import { readFeatures, saveFeatures } from "./features.ts";
 
 let dir: string;
@@ -75,4 +75,23 @@ test("signals once for each change of the list or the reason, and for nothing el
   expect(new Set(signals().map((row) => JSON.stringify(row)))).toEqual(
     new Set(['{"topic":"project","id":"example"}']),
   );
+});
+
+test("signals the same list when a feature had merged since the last one", () => {
+  saveFeatures(db, "example", { features: [feature] });
+  now += 1000;
+  write(db, () =>
+    db
+      .prepare(
+        `INSERT INTO runs
+           (project_id, feature_id, feature_title, feature_body, stage, status, started_at, ended_at)
+         VALUES ('example', 'F1.1', 'One', '', 'merge', 'merged', 1, ?)`,
+      )
+      .run(now),
+  );
+  saveFeatures(db, "example", { features: [feature] });
+  expect(signals()).toHaveLength(2);
+  now += 1000;
+  saveFeatures(db, "example", { features: [feature] });
+  expect(signals(), "nothing merged since").toHaveLength(2);
 });
