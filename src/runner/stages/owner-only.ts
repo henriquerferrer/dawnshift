@@ -37,7 +37,7 @@ export type Diff = {
    * default branch as it is now.
    */
   behindLinks: readonly string[];
-  /** The folder of the item files, such as `roadmap/`. */
+  /** The folder of the item files, such as `roadmap/`, or an empty text for the whole project. */
   backlog: string;
   /** The feature's own file, and whether its status, now `done`, is the one line that differs. */
   own: { path: string; onlyStatus: boolean };
@@ -54,9 +54,12 @@ export function ownerOnly({ changes, behindLinks, backlog, own }: Diff): string[
   };
   const steers = ({ path }: Change) =>
     isNamed(path) || behindLinks.some((led) => contains(led, path) || contains(path, led));
-  const isIn = ({ path }: Change) => asOnDisk(path).startsWith(asOnDisk(backlog));
+  const folder = backlog.slice(0, -1);
+  // What takes the place of the folder, or of one around it, hides or removes all that is in it.
+  const touchesBacklog = ({ path }: Change) =>
+    folder === "" || contains(folder, path) || contains(path, folder);
   return changes
-    .filter((change) => steers(change) || (isIn(change) && refusedInBacklog(change)))
+    .filter((change) => steers(change) || (touchesBacklog(change) && refusedInBacklog(change)))
     .map(({ path }) => path);
 }
 

@@ -247,6 +247,11 @@ const spoils = () => {
   gitIn(repo, "update-ref", `refs/heads/${BRANCH}`, good);
 };
 
+const breaks = () => {
+  fixture.build({ "app.txt": "one\n", ...DONE });
+  put(fixture.in("build/repo"), { ".git/config": "[core\n" });
+};
+
 test.each<[string, () => unknown, string]>([
   ["there is no new commit", () => {}, "There is no new commit"],
   ["a file is not committed", leaves("left.txt"), "?? left.txt"],
@@ -288,6 +293,7 @@ test.each<[string, () => unknown, string]>([
     `No branch is checked out, and not ${BRANCH}`,
   ],
   ["git would refuse a commit", spoils, "contains '.git'"],
+  ["git cannot read the clone", breaks, "bad config line 1"],
 ])("when %s, the work goes back once, and then the run is stuck", async (_, work, reason) => {
   await start([does(work, built), finished(built)]);
   await reaches("build stuck");
@@ -321,6 +327,26 @@ test("a builder that renamed the branch can put it right, also after Retry", asy
   engine.resume(1, "retry");
   await reaches("publish running");
   expect(roles()).toEqual(["builder", "builder", "builder", "reviewer"]);
+  expect(gitIn(fixture.project.checkout, "show", `${BRANCH}:app.txt`)).toBe("one");
+});
+
+test("a builder whose plan is used up after it broke its clone goes on, and can put it right", async () => {
+  await start([
+    () => {
+      breaks();
+      return [
+        { kind: "session", id: "used-up" },
+        { kind: "usage_limit", resumeAt: null },
+      ];
+    },
+    does(() => put(fixture.in("build/repo"), { ".git/config": "" }), built),
+    approves(),
+  ]);
+  await reaches("build waiting_usage");
+  now += 31 * 60_000;
+  engine.look();
+  await reaches("publish running");
+  expect(asked(1)).toMatchObject({ role: "builder", resume: "used-up" });
   expect(gitIn(fixture.project.checkout, "show", `${BRANCH}:app.txt`)).toBe("one");
 });
 

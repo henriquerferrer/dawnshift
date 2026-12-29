@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -16,6 +17,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { gitIn, put } from "../projects/fixture.ts";
 import {
+  type Command,
   checkedOut,
   type Inside,
   Refused,
@@ -200,6 +202,13 @@ test.each<[string, () => unknown]>([
     },
   ],
   [
+    "a new file that it ignores",
+    () => {
+      goBack();
+      put(repo, { ".git/info/exclude": "b.txt\n", "b.txt": "mine\n" });
+    },
+  ],
+  [
     "a change that git was told to overlook",
     () => {
       goBack();
@@ -317,6 +326,13 @@ test.each<[string, () => unknown]>([
       }
     },
   ],
+  [
+    "a program that refuses each change of a branch",
+    () => {
+      put(repo, { ".git/hooks/reference-transaction": "#!/bin/sh\nexit 1\n" });
+      chmodSync(join(repo, ".git/hooks/reference-transaction"), 0o755);
+    },
+  ],
 ])("a clone that is behind with all committed, and %s, is brought up to date", async (_, leave) => {
   await twoCommits();
   goBack();
@@ -338,6 +354,67 @@ test.each(["refs/remotes/origin/dawnshift", `refs/remotes/origin/${BRANCH}/more`
     expect(gitIn(repo, "rev-parse", `refs/remotes/origin/${BRANCH}`)).toBe(commit);
   },
 );
+
+const breaksSettings = () => put(repo, { ".git/config": "[core\n" });
+
+test.each<[string, () => unknown]>([
+  ["broken settings", breaksSettings],
+  ["broken settings in its home", () => put(fixture.in("build/home"), { ".gitconfig": "[core\n" })],
+  ["a broken HEAD", () => put(repo, { ".git/HEAD": "nothing\n" })],
+  [
+    "a branch whose commit is not there",
+    () => put(repo, { ".git/refs/heads/other": `${"1".repeat(40)}\n` }),
+  ],
+  [
+    "a .git that leads nowhere",
+    () => {
+      rmSync(join(repo, ".git"), { recursive: true });
+      put(repo, { ".git": "gitdir: ../nowhere\n" });
+    },
+  ],
+])("a clone that git cannot read, with %s, is left to the agent", async (_, breakIt) => {
+  await twoCommits();
+  put(repo, { "a.txt": "mine\n" });
+  breakIt();
+  expect(await send()).toBe(tip());
+  expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("mine\n");
+  expect(readdirSync(fixture.in("build")).sort()).toEqual(["begun", "cache", "home", "repo"]);
+});
+
+test("a clone that git cannot read is refused with what git says", async () => {
+  await twoCommits();
+  breaksSettings();
+  for (const look of [take, () => uncommitted(aRun(), fixture.inside)]) {
+    const refusal = await look().catch((error) => error);
+    expect(refusal).toBeInstanceOf(Refused);
+    expect(refusal.message).toContain("bad config line 1");
+  }
+  await expect(checkedOut(aRun(), fixture.inside)).rejects.toBeInstanceOf(Refused);
+});
+
+test("a branch whose files are not there is refused", async () => {
+  await twoCommits();
+  const blob = gitIn(repo, "rev-parse", "HEAD:a.txt");
+  rmSync(join(repo, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+  await expect(take()).rejects.toBeInstanceOf(Refused);
+});
+
+test("what this computer fails to do is not blamed on the clone", async () => {
+  await twoCommits();
+  fixture.commit({ "owner.txt": "by the owner\n" });
+  const damaged: Inside = (run, command) => {
+    truncateSync(fixture.in("in/run.bundle"), 200);
+    return fixture.inside(run, command);
+  };
+  await expect(sendIn(fixture.dir, aRun(), damaged)).rejects.toThrow("git in the workspace");
+
+  rmSync(fixture.in("out/run.bundle"), { force: true });
+  chmodSync(fixture.in("out"), 0o500);
+  const error = await take().catch((error) => error);
+  chmodSync(fixture.in("out"), 0o700);
+  expect(error.message).toContain("git in the workspace");
+  expect(error).not.toBeInstanceOf(Refused);
+});
 
 test("what the builder has not committed is told, though its settings hide it", async () => {
   await send();
@@ -613,6 +690,9 @@ test("nothing in `repo` is run or opened, except inside", async () => {
   await sendIn(fixture.dir, aRun(), inside);
   await takeOut(fixture.dir, aRun(), inside);
   await sendIn(fixture.dir, aRun(), inside, createReview(fixture.dir, aRun()));
+  // The agent's own git runs them, there.
+  const args: Command["args"] = ["git", "-C", "repo", "update-ref", "refs/heads/another", "HEAD"];
+  await once(inside(aRun(), { folder: "build", args }), "close");
   expect(ran(), "the plants work").toContain("yes reference-transaction");
   await removeWorkspace(fixture.dir, stopped());
   expect(ran().filter((line) => !line.startsWith("yes "))).toEqual([]);

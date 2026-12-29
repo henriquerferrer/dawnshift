@@ -237,6 +237,46 @@ test("the feature's file cannot go, or become a link or a program, and nor can a
   expect(await refused()).toEqual([OWN, ...notes]);
 });
 
+test.each<[string, string]>([
+  ["a link", LINK],
+  ["a file", "100644"],
+])("%s in the place of the backlog's folder, or of one around it, is refused", async (_, mode) => {
+  put(clone, OWN, DONE);
+  put(clone, "evil/F1.2.md", "text\n");
+  put(clone, "Roadmap", "evil", mode);
+  // Not the same names on any disk.
+  put(clone, "road", "evil", mode);
+  put(clone, "roadmap-2", "evil", mode);
+  commit(clone);
+  expect(await refused()).toEqual(["Roadmap"]);
+
+  gitIn(clone, "reset", "--quiet", "--hard", "HEAD~1");
+  put(fixture.origin, "CLAUDE.md", "backlog.dir: docs/plans\n");
+  put(fixture.origin, "docs/plans/F1.1.md", own({}));
+  commit(fixture.origin);
+  gitIn(clone, "pull", "--quiet", "origin", "main");
+  put(clone, "Docs", "evil", mode);
+  put(clone, "docs/Plans", "evil", mode);
+  put(clone, "Roadmap", "evil", mode);
+  commit(clone);
+  expect(await refused()).toEqual(["Docs", "docs/Plans"]);
+});
+
+test("when the backlog is the whole project, only the status and new notes are allowed", async () => {
+  put(fixture.origin, "CLAUDE.md", "backlog.dir: .\n");
+  put(fixture.origin, "F1.1.md", own({}));
+  commit(fixture.origin);
+  gitIn(clone, "pull", "--quiet", "origin", "main");
+  put(clone, "F1.1.md", DONE);
+  put(clone, "discovered/a-note.md", "text\n");
+  commit(clone);
+  expect(await refused()).toEqual([]);
+  put(clone, "src/app.ts", "code\n");
+  link(clone, "Discovered", "src");
+  commit(clone);
+  expect(await refused()).toEqual(["Discovered", "src/app.ts"]);
+});
+
 test("the backlog is where the project says it is", async () => {
   put(fixture.origin, "CLAUDE.md", "backlog.dir: docs/../plans\n");
   put(fixture.origin, "plans/F1.1.md", own({}));

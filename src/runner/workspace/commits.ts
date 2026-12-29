@@ -21,12 +21,13 @@ export const SIZE_LIMIT = 512 * 1024 * 1024;
 
 /**
  * Brings what was sent to the builder's `repo`, and its branch up to date when that loses nothing.
- * An agent may have left the branch in any state. When the state is in the way, the branch and the
+ * An agent may have left the clone in any state. When the state is in the way, the branch and the
  * files stay as they are, the agent starts there, and `takeOut` says what is wrong with the branch.
  */
 const UPDATE = `
-set -e
 export GIT_NO_REPLACE_OBJECTS=1
+# The hooks of the project do not run here, because they can fail or take long.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
 # Whether nothing is left to commit, and no merge or rebase waits to be finished.
 settled() {
   for left in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
@@ -34,55 +35,77 @@ settled() {
   done
   left=$(git status --porcelain --untracked-files=all --ignore-submodules=none) && [ -z "$left" ]
 }
-cd repo
-# The note that an agent may have worked here. It is not in .git, which an agent can make anew.
-begun=../begun
-if [ -z "$(ls -A)" ]; then rm -rf "$begun"; fi
-# Left by a git that was killed. No branch can have a name that ends this way.
-if [ -d .git ]; then find .git -name '*.lock' -type f -exec rm -f {} +; fi
-git init --quiet --template= --initial-branch="$1"
-# Old names under origin/ go first, because they can be in the way of those that were sent.
-git fetch --quiet --no-tags --no-recurse-submodules --prune ../../in/run.bundle \
-  '+refs/heads/*:refs/remotes/origin/*'
-sent="refs/remotes/origin/$1"
-if ! git show-ref --quiet --verify "refs/heads/$1"; then
-  # Without the note, this is a first checkout, or one that was cut short. With it, the agent has
-  # renamed or removed its branch.
-  if [ ! -e "$begun" ] && ! git rev-parse --quiet --verify HEAD >/dev/null; then
-    git checkout --quiet --force --no-track -B "$1" "$sent"
+update() (
+  set -e
+  cd repo
+  # The note that an agent may have worked here. It is not in .git, which an agent can make anew.
+  begun=../begun
+  if [ -z "$(ls -A)" ]; then rm -rf "$begun"; fi
+  # Left by a git that was killed. No branch can have a name that ends this way.
+  if [ -d .git ]; then find .git -name '*.lock' -type f -exec rm -f {} +; fi
+  git init --quiet --template= --initial-branch="$1"
+  # Old names under origin/ go first, because they can be in the way of those that were sent.
+  git fetch --quiet --no-tags --no-recurse-submodules --prune ../../in/run.bundle \
+    '+refs/heads/*:refs/remotes/origin/*'
+  sent="refs/remotes/origin/$1"
+  if ! git show-ref --quiet --verify "refs/heads/$1"; then
+    # Without the note, this is a first checkout, or one that was cut short. With it, the agent has
+    # renamed or removed its branch.
+    if [ ! -e "$begun" ] && ! git rev-parse --quiet --verify HEAD >/dev/null; then
+      git checkout --quiet --force --no-track -B "$1" "$sent"
+    fi
+  # A branch with other commits than those sent stays too: takeOut says that history was rewritten.
+  elif ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
+    git merge-base --is-ancestor "refs/heads/$1" "$sent" && settled; then
+    # Only a step forward here. Git still refuses it when it would lose a change that it was told to
+    # overlook or a file that it ignores, or when the branch is checked out in another folder too.
+    git checkout --quiet --no-overwrite-ignore --no-track -B "$1" "$sent" || echo "left as it is"
   fi
-# A branch with other commits than those sent stays too: takeOut says that history was rewritten.
-elif ! git merge-base --is-ancestor "$sent" "refs/heads/$1" &&
-  git merge-base --is-ancestor "refs/heads/$1" "$sent" && settled; then
-  # Only a step forward here. Git still refuses it when it would lose a change that it was told to
-  # overlook, or when the branch is checked out in another folder too. The hooks of the project
-  # do not run, because they can fail or take long.
-  git -c core.hooksPath=/dev/null checkout --quiet --no-track -B "$1" "$sent" ||
-    echo "left as it is"
-fi
-if [ ! -e "$begun" ]; then : >"$begun"; fi`;
+  if [ ! -e "$begun" ]; then : >"$begun"; fi
+)
+# Not as a condition, because "set -e" would do nothing in it then.
+update "$1"
+failed=$?
+if [ "$failed" = 0 ]; then exit; fi
+if [ ! -e begun ]; then exit "$failed"; fi
+# Git may not be able to use what the agent left. That is so when a new repository, without the
+# settings in the agent's home, takes the same bundle. Otherwise this computer is at fault.
+apart=$(mktemp -d ./apart.XXXXXX) || exit "$failed"
+export GIT_CONFIG_GLOBAL=/dev/null
+git init --quiet --bare --template= "$apart" &&
+  git -C "$apart" fetch --quiet --no-tags ../../in/run.bundle '+refs/heads/*:refs/heads/*' &&
+  failed=0
+rm -rf "$apart"
+exit "$failed"`;
 
 const CLONE = `
 export GIT_NO_REPLACE_OBJECTS=1
 exec git clone --quiet --branch "$1" ../in/run.bundle repo`;
 
+/** Git's status when it cannot go on. The three scripts below end with it when the clone is at fault. */
+const FATAL = 128;
+
 const BUNDLE = `
 set -e
 export GIT_NO_REPLACE_OBJECTS=1
 rm -rf ../out/run.bundle ../out/run.bundle.lock
-cd repo
+cd repo || exit ${FATAL}
 found=0
 git show-ref --quiet --verify "refs/heads/$1" || found=$?
 if [ "$found" = 1 ]; then echo missing; exit; fi
-exec git bundle create --quiet ../../out/run.bundle "refs/heads/$1"`;
+if [ "$found" != 0 ]; then exit "$found"; fi
+if git bundle create --quiet ../../out/run.bundle "refs/heads/$1"; then exit; fi
+# When it cannot be written to nowhere either, the clone is at fault, and not a disk that is full.
+if git bundle create --quiet - "refs/heads/$1" >/dev/null 2>&1; then exit 1; fi
+exit ${FATAL}`;
 
 const STATUS = `
 export GIT_NO_REPLACE_OBJECTS=1
-cd repo &&
+cd repo || exit ${FATAL}
 exec git status --porcelain --untracked-files=all --ignore-submodules=none`;
 
 const CHECKED_OUT = `
-cd repo || exit
+cd repo || exit ${FATAL}
 found=0
 git symbolic-ref --quiet HEAD || found=$?
 # That is git's way to say that HEAD is only a commit.
@@ -157,7 +180,7 @@ export async function takeOut(dir: string, run: Run, inside: Inside): Promise<st
   const project = projectOf(dir, run);
   const branch = branchOf(run);
   createWorkspace(dir, run);
-  if ((await runInside(inside, run, "build", BUNDLE)).trim() === "missing") {
+  if ((await ask(inside, run, BUNDLE)).trim() === "missing") {
     throw new Refused(`git in the workspace: there is no branch ${branch}`);
   }
   return inTurn(async () => {
@@ -183,12 +206,12 @@ export async function takeOut(dir: string, run: Run, inside: Inside): Promise<st
  * With very many files, only the first of them.
  */
 export async function uncommitted(run: Run, inside: Inside): Promise<string[]> {
-  return (await runInside(inside, run, "build", STATUS)).split("\n").filter(Boolean);
+  return (await ask(inside, run, STATUS)).split("\n").filter(Boolean);
 }
 
 /** The branch that is checked out in `build`, or an empty text when that is only a commit. */
 export async function checkedOut(run: Run, inside: Inside): Promise<string> {
-  return (await runInside(inside, run, "build", CHECKED_OUT)).trim().replace(/^refs\/heads\//, "");
+  return (await ask(inside, run, CHECKED_OUT)).trim().replace(/^refs\/heads\//, "");
 }
 
 /** Copies a file that an agent may have replaced by anything, and may still be changing. */
@@ -284,6 +307,23 @@ export async function commitOf(project: Project, branch: string): Promise<string
   return found.trim();
 }
 
+/** Asks git about `build`. Refuses a clone that git cannot read, with what git says. */
+function ask(inside: Inside, run: Run, script: string): Promise<string> {
+  return runInside(inside, run, "build", script).catch((error: Error) => {
+    throw error instanceof Failed && error.status === FATAL ? new Refused(error.message) : error;
+  });
+}
+
+/** A script that ended by itself, but not well. */
+class Failed extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** Runs one of the scripts above, and returns the start of what it prints. Rejects when it fails. */
 function runInside(inside: Inside, run: Run, folder: string, script: string): Promise<string> {
   return new Promise((done, fail) => {
@@ -309,7 +349,8 @@ function runInside(inside: Inside, run: Run, folder: string, script: string): Pr
     child.on("close", (status, signal) => {
       clearTimeout(timer);
       if (status === 0) return done(out);
-      fail(new Error(`git in the workspace: ${said.trim() || `ended with ${status ?? signal}`}`));
+      const reason = said.trim() || `ended with ${status ?? signal}`;
+      fail(new Failed(`git in the workspace: ${reason}`, status));
     });
   });
 }

@@ -152,15 +152,16 @@ async function lookAt(
   began: string,
   problemsWith: (commits: Commits) => string[],
 ): Promise<string[]> {
-  const left = await uncommitted(run, inside);
-  const problems = left.length > 0 ? [`Not everything is committed:\n${firstOf(left)}`] : [];
-  // The commits may be on that one, and the next agent would start there.
-  const [now, branch] = [await checkedOut(run, inside), branchOf(run)];
-  if (now !== branch) {
-    problems.push(`${now || "No branch"} is checked out, and not ${branch}.`);
-  }
+  const problems: string[] = [];
   let commit: string;
   try {
+    const left = await uncommitted(run, inside);
+    if (left.length > 0) problems.push(`Not everything is committed:\n${firstOf(left)}`);
+    // The commits may be on that one, and the next agent would start there.
+    const [now, branch] = [await checkedOut(run, inside), branchOf(run)];
+    if (now !== branch) {
+      problems.push(`${now || "No branch"} is checked out, and not ${branch}.`);
+    }
     commit = await takeOut(dir, run, inside);
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
